@@ -1,0 +1,25 @@
+# Local agent/tool state — never published
+.commandcode/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# OS noise
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editors
+.vscode/
+.idea/
+
+# Go build/test output
+cli/dist/
+cli/bin/
+cli/*.exe
+cli/*.test
+cli/coverage*.out
+coverage*.out
+*.test
