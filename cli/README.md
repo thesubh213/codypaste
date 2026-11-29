@@ -1,0 +1,293 @@
+# CodyPaste CLI
+
+A single static Go binary that binds a **local file** to a **live collaborative
+session**, hosts sessions for the people in the same room, and pairs directly
+with another developer's machine. Keep your editor; the binary handles the rest.
+
+```bash
+codypaste connect src/server.ts        # bind a file, share a link
+codypaste serve  src/server.ts --lan   # host it for the room
+codypaste connect --device ayesha --file ./lesson.py
+```
+
+This directory is the implementation of [`docs/06-cli/spec.md`](../docs/06-cli/spec.md)
+and [`docs/06-cli/distribution.md`](../docs/06-cli/distribution.md). It shares
+no code with the server: it speaks the documented Yjs sync protocol and HTTP
+API only.
+
+> New to the CLI? Read the [practical guide](../GUIDE.md) for a build/install
+> walkthrough, a two-machine LAN tutorial, pairing, TLS, spill recovery,
+> history, configuration, and troubleshooting.
+
+## Build
+
+Requires Go 1.24+ (the module builds with Go 1.26 too).
+
+```bash
+cd cli
+make build            # -> dist/codypaste
+make test             # unit + integration tests
+make vet              # go vet
+make static           # prove a CGO-free static Linux binary
+make release          # cross-compile all 7 documented targets
+```
+
+Build flags that matter and are used by the Makefile/release script:
+
+```
+CGO_ENABLED=0
+-trimpath -buildvcs=true
+-ldflags "-s -w -X .../buildinfo.Version=… -X ...Commit=… -X ...Date=…"
+```
+
+Targets: `linux/{amd64,arm64,arm}`, `windows/{amd64,arm64}`, `darwin/{amd64,arm64}`.
+Expected size is ~12–16 MB uncompressed.
+
+## Quick start
+
+### Same room, no account, no internet
+
+```bash
+# Host (prints a URL and a 4-digit PIN)
+codypaste serve lesson.py --offline
+
+# Peer, in another terminal or on another machine
+codypaste device add ayesha --host 192.168.1.42:7331 --code 4821
+codypaste connect --device ayesha --file ./lesson.py
+```
+
+`serve --offline` starts a new local session with the host machine as the sole
+authority. It is labeled `OFFLINE · host authority` in every status line. With
+`--spill <dir>` the replica survives a host restart (`kill -9`) up to 1 GB: the
+log is keyed by the bound file, starts with a full-state Yjs snapshot, and is
+replayed on the next `serve` of that file so peers resume against the same
+CRDT history rather than a re-seeded one.
+
+`--lan` without cloud lease keys behaves the same way and says so explicitly:
+without `CODYPASTE_LEASE_VERIFY_KEYS` there is no way to verify a server-signed
+lease, so the CLI refuses to pretend it is online.
+
+Without `--spill`, a restarted host seeds a fresh CRDT history from the file;
+long-lived peers should rejoin rather than rely on transparent reconnect. With
+`--spill`, the same binding rebuilds the exact history, so reconnecting peers
+merge incrementally with no duplication.
+
+### Cloud mode
+
+```bash
+codypaste auth login
+codypaste connect src/server.ts            # creates a pad and prints a share link
+codypaste join https://codypaste.app/p/7FQ2K9XW3MBT --file ./server.ts
+```
+
+Cloud commands call the API documented in [`docs/01-architecture/api.md`](../docs/01-architecture/api.md).
+They require a reachable API (default `https://api.codypaste.app`, override with
+`--api`). Plaintext HTTP is accepted only for loopback with
+`--insecure-localhost`; certificate errors are fatal and there is no
+skip-verify flag.
+
+## Command surface
+
+| Command | Purpose | Notes |
+|---|---|---|
+| `connect [file]` | Create/join a session bound to a file | cloud by default, `--lan`/`--offline`/`--device` |
+| `create [file]` | Create a session and print the link | cloud |
+| `join <url\|id>` | Join a cloud session or a LAN relay URL | display-only without `--file` |
+| `serve [file]` | Host on the LAN / offline | private binds only by default |
+| `relay` | Run a relay with no file binding | same engine as `serve` |
+| `device add\|pair\|list\|remove\|rename\|ping` | Pairing and device management | PIN or one-time token, key pinning |
+| `status [--watch]` | Sessions, peers, sync state, entitlements | `--json` |
+| `ls` | Local sessions + cloud workspaces | |
+| `open <url\|id>` | Open in the browser | |
+| `run [file] [-- args]` | Execute locally, stream output into the session | local is free; `--sandbox` is server-gated |
+| `snapshot`, `history`, `diff`, `restore` | History controls | `diff`/`restore` are Pro |
+| `export <path>` | Export your own data | **never gated**, zip or JSON |
+| `import <path>` | Import an export | Pro |
+| `watch <glob>` | Multi-file binding | Pro |
+| `chat`, `invite`, `members`, `role`, `leave`, `kick` | Collaboration controls | local control endpoint or cloud API |
+| `auth login\|logout\|whoami` | Browser device flow | tokens in keychain or 0600 file |
+| `config get\|set\|unset\|list\|edit` | Configuration | shows the source of every value |
+| `doctor [--net] [--fs path]` | Diagnostics | never prints tokens |
+| `update [--check]` | Self-update | verifies Ed25519 signature, fails closed |
+| `version [--json]` | Build/protocol information | |
+| `publish` | Offline session → cloud | explicit action |
+
+Global flags: `--json`, `--quiet`, `--verbose`, `--no-color`, `--api`,
+`--profile`, `--insecure-localhost`, `--timeout`, `--config`,
+`--no-update-check`, `--telemetry=on|off`.
+
+## Terminal UX
+
+The default is line-oriented so it composes with pipes, CI, SSH, and tmux. On a
+real TTY a single footer line is redrawn in place with the live state, byte
+counters, peer count, mode, and role; log lines momentarily clear it, print,
+and redraw. `--json`, `--quiet`, `NO_COLOR`, `TERM=dumb`, and non-TTY streams
+disable the footer entirely. `status` prints an aligned panel, and
+`status --watch` redraws it without flicker on a TTY.
+
+![CodyPaste banner and live footer captured from a real 110-column PTY](docs/tui-preview.png)
+
+![codypaste status --watch captured from a real 110-column PTY](docs/status-preview.png)
+
+Both images show screen content captured from the real binary in a Windows
+ConPTY, rendered in a terminal frame for presentation — not mockups.
+The design follows the conventions shared by the better terminal dashboards
+(lazygit, btop, k9s): a glyph plus color for every state, dim labels with
+aligned values, semantic accents, and a single footer surface. The footer is
+width-aware: at 80 columns it keeps the clock and counters, at 60 it drops the
+timing fields, at 40 it keeps `state · peers · mode`, and below that it
+truncates with an ellipsis. A refresh therefore never wraps or leaves duplicate
+lines, and `status --watch` truncates long paths to the terminal width too.
+See [TUI design notes](docs/tui-design-notes.md) for the references and the
+real-PTY verification method.
+
+## How the file bridge works
+
+The invariants are enforced in `internal/syncfile` and covered by tests:
+
+- **Differential saves.** A local save is diffed against `lastSyncedText` and
+  applied as one Yjs transaction, never a whole-file replacement
+  (`internal/document`).
+- **Dirty hold.** A remote update is never written while the disk holds bytes
+  the user has not seen synced. It is held in memory (bounded at 4 MB) and
+  applied after the next save.
+- **Echo suppression.** Content equality, a 300 ms apply window matched by
+  `(path, hash, mtime)`, and an empty-diff no-op. All three are required.
+- **Atomic writes.** Write to a temp file in the same directory, `fsync`,
+  rename; retries on Windows sharing violations. `SIGINT` mid-write leaves the
+  old or the new file, never a fragment.
+- **Encoding round-trip.** UTF-8 only; CRLF files are canonicalized to LF in the
+  document and restored on write; BOM, final-newline presence, and POSIX mode
+  are preserved. Binary/UTF-16/oversize files are refused with exit 7.
+- **Watcher.** `fsnotify` on the parent directory (so atomic-save inode changes
+  are caught), backup-file ignores, a debounce window, and a 1 s polling
+  fallback for missed events.
+
+The CRDT is a byte-compatible Go Yjs implementation
+([`reearth/ygo`](https://github.com/reearth/ygo)); updates, state vectors, and
+the `y-protocols` sync handshake interoperate with the JS reference.
+
+## Transport and pairing
+
+- WebSocket binary frames: `sync` (step1/step2/update), `awareness`, plus CLI
+  `ping`/`pong`, `control`, `chat`, `run`, and `rtt` messages.
+- The relay binds private interfaces only by default. `0.0.0.0`, a public IP,
+  or `public` requires `--i-know-this-is-public` and prints a warning.
+- PIN attempts are limited to 5 per minute, then a 10-minute lockout per
+  address. One-time pairing tokens are single-use and expire in 10 minutes.
+  Device keys are pinned; a changed key forces a re-pair (exit 10).
+- Online LAN mode verifies server-signed Ed25519 leases when
+  `CODYPASTE_LEASE_VERIFY_KEYS` is set (JSON object of `kid` → base64 public
+  key). It never accepts a PIN alone. Offline mode uses PIN + LAN presence.
+- Paired-device tokens are issued by the host, single-use at pairing time, and
+  kept in the keychain; a room PIN is an additional factor, not a substitute
+  for an online lease.
+- `--tls` generates a self-signed certificate, prints its SHA-256 fingerprint,
+  writes the CA PEM to `<config>/relay-ca.pem`, and reports the path in
+  `--json`. Peers trust it explicitly with `CODYPASTE_RELAY_CA=<path>` (a trust
+  anchor, never a skip-verify switch) or by installing the PEM.
+
+## Configuration
+
+`%APPDATA%\codypaste\config.toml` on Windows, `$XDG_CONFIG_HOME/codypaste/config.toml`
+or `~/.config/codypaste/config.toml` elsewhere. `CODYPASTE_CONFIG` and
+`--config` override the path.
+
+Precedence: **flag > `CODYPASTE_*` environment > profile > default**.
+`config list` prints every effective value and whether it came from a flag,
+environment, profile, file, or default.
+
+Secrets (API token, device credentials) live in the OS keychain where
+available, with a mode-0600 file fallback. They never appear in `--json`, logs,
+or process arguments. `CODYPASTE_NO_KEYCHAIN=1` forces the file fallback for
+headless machines and CI.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 1 | generic runtime error |
+| 2 | usage error (bad flag/argument) |
+| 3 | authentication required or expired |
+| 4 | network/transport failure after retries |
+| 5 | refused: dirty file, permission, unresolved conflict |
+| 6 | not found (session, file, snapshot, device) |
+| 7 | constraint unsatisfied (size, encoding) |
+| 8 | version/contract incompatible |
+| 9 | premium required (carries the upgrade URL) |
+| 10 | pairing failed (bad PIN, expired token, key mismatch) |
+| 11 | lease invalid or expired |
+
+`--json` emits versioned NDJSON (`"schema":1`) on stdout and logs on stderr,
+including `code` and `message` on errors.
+
+## Tests
+
+```bash
+go test ./... -count=1
+# Go's race detector needs a C toolchain. On Windows, point CC at a MinGW gcc.
+GOARCH=amd64 CGO_ENABLED=1 CC=gcc go test -race ./... -count=1
+```
+
+The suite is 254 tests across the 23 packages; the full race-detector run is
+clean. In-process integration tests cover a live serve session, the multi-file
+watch host, serve/relay auto-stop, device add/pair/ping/rename/remove, the
+browser device-login flow, the signed update check, and the live control-plane
+commands (status, members, chat, snapshot, history, diff, export, restore,
+role, kick, leave).
+
+Coverage highlights:
+
+- sync loop: local diff → update, remote apply → atomic write, no echo
+- dirty hold and post-save drain, plus auto-drain of updates queued inside the
+  echo window
+- join-with-file never touches disk before conflict resolution (`--take-local`,
+  `--take-remote`, `--conflict`, or exit 5 without a TTY)
+- CRLF/no-final-newline/BOM round trip, binary/UTF-16/oversize refusal
+- `--no-write` and `--read-only` never write or transmit
+- atomic write leaves no temp file; a missing file warns once
+- two and three real peers converge through a relay, and the bound file is written
+- RTT probes, presence beacons, and browser editing lines surface in `status`
+- the redrawn status footer clears and redraws around log lines, and is disabled
+  for `--json`, `--quiet`, `NO_COLOR`, and non-TTY output
+- recursive `**` multi-file binding through `watch`
+- PIN lockout after five failures over real HTTP, pairing tokens single-use
+- lease signature/expiry/scope/clock-skew/TTL rejection
+- spill recovery rebuilds the exact CRDT history and the file after `kill -9`
+- entitlement staleness fails closed, unknown features deny
+- updater rejects tampered artifacts and leaves the old binary intact
+- config precedence, source reporting, `--config`, and `--profile`
+- diff correctness including final-newline changes
+- lossless JSON/zip export → import round trip, including snapshots
+- sandbox runs against a fake `/v1/runs` API, with streamed chunks
+- a full binary end-to-end test: offline serve, pair by PIN and by one-time
+  token, one-shot and live bidirectional sync, conflict refusal, history,
+  restore, export, gating, local run, TLS with CA trust, recursive watch,
+  relay TTL, spill recovery, and graceful leave
+
+## Honest limitations
+
+- **Cloud mode needs the API.** This repository does not contain the server
+  yet, so cloud commands return exit 4 until it is running. LAN/offline/device
+  modes are fully self-contained.
+- **Online LAN leases need keys.** Set `CODYPASTE_LEASE_VERIFY_KEYS` to run
+  with cloud authority; otherwise the CLI uses host authority and labels it.
+- **`watch` is Pro; sandbox execution is server-authoritative.** The CLI fails
+  `watch` early for UX with exit 9. `run --sandbox` calls the documented
+  `/v1/runs` API: free plans get WASM, Pro gets containers, and a 402 from the
+  server becomes exit 9. Local `run` is always free.
+- **TLS relays use an explicit trust anchor.** Install the generated
+  `relay-ca.pem` or set `CODYPASTE_RELAY_CA`; there is deliberately no
+  skip-verify switch.
+- **Auto-update needs a signed release feed.** Without a configured public key
+  and `latest.json`, `update --check` fails with exit 4 and an install refuses
+  to proceed. A tampered artifact is always refused.
+- **No code signing certificates.** Windows SmartScreen and macOS Gatekeeper
+  warnings are expected for unsigned binaries; signature verification of the
+  release is the trust mechanism.
+- **Telemetry is opt-out but inert without an endpoint.** Nothing is sent
+  unless `CODYPASTE_TELEMETRY_URL` is configured; `--telemetry=off` and
+  `CODYPASTE_TELEMETRY=off` always disable it.
+- **No mDNS discovery.** The relay prints its reachable address and a QR; QR
+  joining and explicit `--host` work everywhere.

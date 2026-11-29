@@ -1,0 +1,64 @@
+// Package buildinfo carries version metadata injected at build time.
+package buildinfo
+
+import (
+	"fmt"
+	"runtime"
+)
+
+// Injected with -ldflags "-X github.com/codypaste/cli/internal/buildinfo.Version=..."
+var (
+	Version = "dev"
+	Commit  = "none"
+	Date    = "unknown"
+)
+
+const (
+	// Protocol is the sync protocol version the CLI speaks.
+	Protocol = 1
+	// ContractVersion is the LAN lease/protocol contract version.
+	ContractVersion = 1
+	// JSONSchema is the stable version of the --json NDJSON schema.
+	JSONSchema = 1
+)
+
+// UserAgent identifies the CLI to the API. It is a variable so the injected
+// Version is reflected.
+var UserAgent = "codypaste-cli/" + Version
+
+// Info is the machine-readable version payload.
+type Info struct {
+	Version         string `json:"version"`
+	Commit          string `json:"commit"`
+	BuildDate       string `json:"buildDate"`
+	GoVersion       string `json:"goVersion"`
+	OS              string `json:"os"`
+	Arch            string `json:"arch"`
+	Protocol        int    `json:"protocol"`
+	ContractVersion int    `json:"contractVersion"`
+	Schema          int    `json:"schema"`
+}
+
+// Get returns the current build information.
+func Get() Info {
+	return Info{
+		Version:         Version,
+		Commit:          Commit,
+		BuildDate:       Date,
+		GoVersion:       runtime.Version(),
+		OS:              runtime.GOOS,
+		Arch:            runtime.GOARCH,
+		Protocol:        Protocol,
+		ContractVersion: ContractVersion,
+		Schema:          JSONSchema,
+	}
+}
+
+// String renders the one-line human version string.
+func (i Info) String() string {
+	return fmt.Sprintf("codypaste %s (%s, built %s, %s/%s, protocol %d)",
+		i.Version, i.Commit, i.BuildDate, i.OS, i.Arch, i.Protocol)
+}
+
+// Short is a compact version suitable for status lines.
+func Short() string { return Version }

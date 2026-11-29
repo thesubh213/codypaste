@@ -1,0 +1,58 @@
+version: 2
+
+project_name: codypaste
+
+before:
+  hooks:
+    - go mod tidy
+    - go vet ./...
+    - go test ./... -count=1
+
+builds:
+  - id: codypaste
+    main: .
+    binary: codypaste
+    env:
+      - CGO_ENABLED=0
+      - GOTOOLCHAIN=local
+    flags:
+      - -trimpath
+      - -buildvcs=true
+    ldflags:
+      - -s -w
+      - -X github.com/codypaste/cli/internal/buildinfo.Version={{ .Version }}
+      - -X github.com/codypaste/cli/internal/buildinfo.Commit={{ .ShortCommit }}
+      - -X github.com/codypaste/cli/internal/buildinfo.Date={{ .CommitDate }}
+    goos:
+      - linux
+      - windows
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+      - arm
+    goarm:
+      - "7"
+    ignore:
+      - goos: darwin
+        goarch: arm
+      - goos: windows
+        goarch: arm
+
+archives:
+  - id: default
+    builds: [codypaste]
+    name_template: "codypaste_{{ .Os }}_{{ .Arch }}"
+    formats: [binary]
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+sbom:
+  documents:
+    - sbom.spdx.json
+
+release:
+  draft: true
+  prerelease: auto
