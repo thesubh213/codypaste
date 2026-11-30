@@ -8,6 +8,9 @@ before:
     - go vet ./...
     - go test ./... -count=1
 
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
 builds:
   - id: codypaste
     main: .
@@ -26,7 +29,6 @@ builds:
     goos:
       - linux
       - windows
-      - darwin
     goarch:
       - amd64
       - arm64
@@ -34,8 +36,6 @@ builds:
     goarm:
       - "7"
     ignore:
-      - goos: darwin
-        goarch: arm
       - goos: windows
         goarch: arm
 
@@ -49,10 +49,21 @@ checksum:
   name_template: checksums.txt
   algorithm: sha256
 
-sbom:
-  documents:
-    - sbom.spdx.json
+changelog:
+  use: git
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
 
 release:
-  draft: true
+  draft: false
   prerelease: auto
+  name_template: "CodyPaste CLI {{ .Version }}"
+  footer: |
+    **Install:** `curl -fsSL https://codypaste.link/install.sh | sh` (Linux) or
+    `irm https://codypaste.link/install.ps1 | iex` (Windows).
+    Verify downloads against `checksums.txt`.

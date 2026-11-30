@@ -18,6 +18,7 @@ import (
 	"github.com/codypaste/cli/internal/credentials"
 	"github.com/codypaste/cli/internal/entitlements"
 	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/codypaste/cli/internal/i18n"
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/store"
@@ -42,6 +43,7 @@ type Globals struct {
 	configPath string
 	noUpdate   bool
 	telemetry  string
+	lang       string
 
 	cfg       *config.Config
 	cfgErr    error
@@ -205,6 +207,9 @@ Keep your editor. The binary handles the rest.`,
 			if err := validateTelemetry(g.telemetry); err != nil {
 				return err
 			}
+			if err := applyLanguage(g); err != nil {
+				return err
+			}
 			g.Out = output.New(output.Options{
 				JSON:    g.JSON,
 				Quiet:   g.Quiet,
@@ -237,6 +242,7 @@ Keep your editor. The binary handles the rest.`,
 	pf.StringVar(&g.configPath, "config", g.configPath, "alternate config file")
 	pf.BoolVar(&g.noUpdate, "no-update-check", g.noUpdate, "skip the version check for this run")
 	pf.StringVar(&g.telemetry, "telemetry", g.telemetry, "override telemetry: on|off")
+	pf.StringVar(&g.lang, "lang", g.lang, "UI language (see `codypaste lang list`)")
 
 	root.AddCommand(
 		newConnectCmd(g),
@@ -256,6 +262,8 @@ Keep your editor. The binary handles the rest.`,
 		newExportCmd(g),
 		newImportCmd(g),
 		newWatchCmd(g),
+		newDiscoverCmd(g),
+		newLangCmd(g),
 		newChatCmd(g),
 		newInviteCmd(g),
 		newMembersCmd(g),
@@ -293,6 +301,25 @@ func validateTelemetry(v string) error {
 	return exitcode.Usagef("--telemetry must be on or off (got %q)", v)
 }
 
+// applyLanguage resolves --lang, CODYPASTE_LANG, the config file, then the
+// ambient locale. An unknown --lang is a usage error, never a silent English.
+func applyLanguage(g *Globals) error {
+	tag := firstNonEmpty(g.lang, os.Getenv("CODYPASTE_LANG"))
+	if tag == "" {
+		if cfg, err := g.Config(); err == nil {
+			tag = cfg.File.Language
+		}
+	}
+	if tag == "" {
+		i18n.DetectAndSet()
+		return nil
+	}
+	if err := i18n.Set(tag); err != nil {
+		return exitcode.Usagef("%v", err)
+	}
+	return nil
+}
+
 // configDirPath resolves the config directory without validating the file.
 func configDirPath(g *Globals) (string, error) {
 	p := g.configPath
@@ -313,7 +340,7 @@ func maybeCheckUpdate(g *Globals, command string) {
 		return
 	}
 	switch command {
-	case "serve", "relay", "connect", "join", "watch", "version", "update", "config", "doctor", "completion", "help", "auth":
+	case "serve", "relay", "connect", "join", "watch", "discover", "lang", "version", "update", "config", "doctor", "completion", "help", "auth":
 		return
 	}
 	cfg, err := g.Config()

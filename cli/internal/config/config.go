@@ -15,12 +15,13 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+	"github.com/codypaste/cli/internal/i18n"
 )
 
 // Defaults.
 const (
-	DefaultAPI        = "https://api.codypaste.app"
-	DefaultAppURL     = "https://codypaste.app"
+	DefaultAPI        = "https://api.codypaste.link"
+	DefaultAppURL     = "https://codypaste.link"
 	DefaultProfile    = "default"
 	DefaultDebounceMS = 150
 	DefaultApplyMS    = 300
@@ -51,6 +52,9 @@ type Serve struct {
 	Port     int    `toml:"port,omitempty" json:"port"`
 	MaxPeers int    `toml:"max_peers,omitempty" json:"maxPeers"`
 	TLS      bool   `toml:"tls,omitempty" json:"tls"`
+	// Discover advertises sessions over mDNS. nil means the default (on).
+	Discover *bool  `toml:"discover,omitempty" json:"discover,omitempty"`
+	Firewall string `toml:"firewall,omitempty" json:"firewall"`
 }
 
 // Device is a paired peer.
@@ -75,6 +79,7 @@ type Update struct {
 // File is the on-disk TOML representation.
 type File struct {
 	DefaultProfile string             `toml:"default_profile"`
+	Language       string             `toml:"language,omitempty"`
 	Profiles       map[string]Profile `toml:"profiles,omitempty"`
 	Sync           Sync               `toml:"sync"`
 	Serve          Serve              `toml:"serve"`
@@ -202,6 +207,9 @@ func (c *Config) applyDefaults() {
 	if c.File.Serve.MaxPeers <= 0 {
 		c.File.Serve.MaxPeers = DefaultMaxPeers
 	}
+	if c.File.Serve.Firewall == "" {
+		c.File.Serve.Firewall = "auto"
+	}
 	if c.File.Entitlements.CacheTTLS <= 0 {
 		c.File.Entitlements.CacheTTLS = DefaultCacheTTL
 	}
@@ -237,6 +245,14 @@ func (c *Config) applyEnv() {
 	}
 	if v := os.Getenv("CODYPASTE_SERVE_LISTEN"); v != "" {
 		c.File.Serve.Listen = v
+	}
+	if v := os.Getenv("CODYPASTE_SERVE_DISCOVER"); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			c.File.Serve.Discover = &b
+		}
+	}
+	if v := os.Getenv("CODYPASTE_FIREWALL"); v != "" {
+		c.File.Serve.Firewall = v
 	}
 }
 
@@ -288,6 +304,11 @@ func validate(c *Config) error {
 	if c.File.Sync.MaxFileBytes > 5*1024*1024 {
 		return fmt.Errorf("sync.max_file_bytes exceeds the 5 MB hard limit")
 	}
+	switch c.File.Serve.Firewall {
+	case "", "auto", "on", "off":
+	default:
+		return fmt.Errorf("invalid serve.firewall %q (want auto|on|off)", c.File.Serve.Firewall)
+	}
 	return nil
 }
 
@@ -337,6 +358,8 @@ func (c *Config) GetKey(key string) (any, bool) {
 	switch strings.ToLower(key) {
 	case "default_profile":
 		return c.File.DefaultProfile, true
+	case "language":
+		return firstNonEmpty(c.File.Language, i18n.Detect()), true
 	case "api":
 		return c.API, true
 	case "app_url":
@@ -359,6 +382,13 @@ func (c *Config) GetKey(key string) (any, bool) {
 		return c.File.Serve.MaxPeers, true
 	case "serve.tls":
 		return c.File.Serve.TLS, true
+	case "serve.discover":
+		if c.File.Serve.Discover == nil {
+			return true, true
+		}
+		return *c.File.Serve.Discover, true
+	case "serve.firewall":
+		return c.File.Serve.Firewall, true
 	case "entitlements.cache_ttl_s":
 		return c.File.Entitlements.CacheTTLS, true
 	case "entitlements.grace_offline":
@@ -414,6 +444,12 @@ func (c *Config) SetKey(key, raw string) error {
 			return fmt.Errorf("default_profile cannot be empty")
 		}
 		c.File.DefaultProfile = raw
+	case "language":
+		code := i18n.Canonical(raw)
+		if code == "" {
+			return fmt.Errorf("language must be one of: %s", i18n.AvailableCodes())
+		}
+		c.File.Language = code
 	case "api", "app_url":
 		if raw == "" {
 			return fmt.Errorf("%s cannot be empty", key)
@@ -472,6 +508,19 @@ func (c *Config) SetKey(key, raw string) error {
 			return fmt.Errorf("serve.tls must be true or false")
 		}
 		c.File.Serve.TLS = b
+	case "serve.discover":
+		b, err := strconv.ParseBool(raw)
+		if err != nil {
+			return fmt.Errorf("serve.discover must be true or false")
+		}
+		c.File.Serve.Discover = &b
+	case "serve.firewall":
+		switch raw {
+		case "auto", "on", "off":
+			c.File.Serve.Firewall = raw
+		default:
+			return fmt.Errorf("serve.firewall must be auto, on, or off")
+		}
 	case "entitlements.cache_ttl_s":
 		n, err := parseInt(1, 86400)
 		if err != nil {
@@ -524,15 +573,27 @@ func (c *Config) SetKey(key, raw string) error {
 // UnsetKey removes a key (or an entire profile/device) from the file.
 func (c *Config) UnsetKey(key string) error {
 	parts := strings.Split(strings.ToLower(key), ".")
-	if len(parts) == 1 && (parts[0] == "api" || parts[0] == "app_url") {
-		p := c.File.Profiles[c.Profile]
-		if parts[0] == "api" {
-			p.API = ""
-		} else {
-			p.AppURL = ""
+	if len(parts) == 1 {
+		switch parts[0] {
+		case "api", "app_url":
+			p := c.File.Profiles[c.Profile]
+			if parts[0] == "api" {
+				p.API = ""
+			} else {
+				p.AppURL = ""
+			}
+			c.File.Profiles[c.Profile] = p
+			return nil
+		case "language":
+			c.File.Language = ""
+			return nil
+		case "serve.discover":
+			c.File.Serve.Discover = nil
+			return nil
+		case "serve.firewall":
+			c.File.Serve.Firewall = ""
+			return nil
 		}
-		c.File.Profiles[c.Profile] = p
-		return nil
 	}
 	if len(parts) == 2 && (parts[0] == "profiles" || parts[0] == "devices") {
 		if parts[0] == "profiles" {
@@ -599,6 +660,7 @@ func (c *Config) List() []Setting {
 		return "default"
 	}
 	add("default_profile", c.File.DefaultProfile, src("default_profile"))
+	add("language", firstNonEmpty(c.File.Language, i18n.Detect()), c.languageSource())
 	add("api", c.API, c.apiSource())
 	add("app_url", c.AppURL, c.appURLSource())
 	add("profile", c.Profile, "resolved")
@@ -610,6 +672,8 @@ func (c *Config) List() []Setting {
 	add("serve.port", c.File.Serve.Port, src("serve.port"))
 	add("serve.max_peers", c.File.Serve.MaxPeers, src("serve.max_peers"))
 	add("serve.tls", c.File.Serve.TLS, src("serve.tls"))
+	add("serve.discover", c.File.Serve.Discover == nil || *c.File.Serve.Discover, c.discoverSource())
+	add("serve.firewall", c.File.Serve.Firewall, src("serve.firewall"))
 	add("entitlements.cache_ttl_s", c.File.Entitlements.CacheTTLS, src("entitlements.cache_ttl_s"))
 	add("entitlements.grace_offline", c.File.Entitlements.GraceOffline, src("entitlements.grace_offline"))
 	names := make([]string, 0, len(c.File.Devices))
@@ -645,12 +709,34 @@ func (c *Config) appURLSource() string {
 	return "default"
 }
 
+func (c *Config) languageSource() string {
+	if os.Getenv("CODYPASTE_LANG") != "" {
+		return "env"
+	}
+	if c.File.Language != "" {
+		return "config"
+	}
+	return "default"
+}
+
+func (c *Config) discoverSource() string {
+	if os.Getenv("CODYPASTE_SERVE_DISCOVER") != "" {
+		return "env"
+	}
+	if c.meta != nil && c.meta.IsDefined("serve", "discover") {
+		return "config"
+	}
+	return "default"
+}
+
 func envKey(key string) string {
 	switch key {
 	case "api":
 		return "CODYPASTE_API"
 	case "app_url":
 		return "CODYPASTE_APP_URL"
+	case "language":
+		return "CODYPASTE_LANG"
 	case "default_profile":
 		return "CODYPASTE_PROFILE"
 	case "sync.debounce_ms":
@@ -665,6 +751,10 @@ func envKey(key string) string {
 		return "CODYPASTE_SERVE_PORT"
 	case "serve.listen":
 		return "CODYPASTE_SERVE_LISTEN"
+	case "serve.discover":
+		return "CODYPASTE_SERVE_DISCOVER"
+	case "serve.firewall":
+		return "CODYPASTE_FIREWALL"
 	}
 	return ""
 }

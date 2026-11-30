@@ -5,8 +5,35 @@
 > **Start here:** [GUIDE.md](./GUIDE.md) — build the CLI, run a room over your LAN,
 > pair devices, enable TLS, recover after a crash, use history, and troubleshoot.
 
-> **Status:** documentation baseline `v0.4` (Draft) · 2026-11-20 · CLI implementation in [`cli/`](./cli/README.md).
-> This repository contains the documentation set, the environment template [`.env.example`](./.env.example), the source [`research-report.md`](./research-report.md), and the Go CLI (static binary, LAN/offline sync, pairing, history, and gating).
+> **Status:** CLI **v1.0.0** · 2026-11-30 · source in [`cli/`](./cli/README.md), releases on
+> [GitHub](https://github.com/thesubh213/codypaste/releases).
+> This repository contains the documentation set, the environment template [`.env.example`](./.env.example),
+> the source [`research-report.md`](./research-report.md), and the Go CLI (one static binary:
+> LAN/offline sync, pairing, discovery, short join codes, history, translations, and gating).
+
+## Install
+
+```bash
+# Linux
+curl -fsSL https://codypaste.link/install.sh | sh
+
+# Windows (PowerShell)
+irm https://codypaste.link/install.ps1 | iex
+```
+
+Both installers resolve the latest GitHub release and verify its SHA-256. Direct
+binaries are on the [releases page](https://github.com/thesubh213/codypaste/releases).
+
+## Sixty-second demo (no account, no internet)
+
+```bash
+codypaste serve lesson.py --offline        # prints a 6-character code + PIN
+codypaste discover                         # lists nearby rooms and their codes
+codypaste join ABC-DEF --pin 4821 --file lesson.py --take-remote
+```
+
+Open the URL the host prints in a browser for a mobile-friendly join page with
+the code, live peer count, a QR for phones, and copy-ready commands.
 
 ## What CodyPaste is
 
@@ -18,6 +45,11 @@
 - **LAN mode:** when everyone is in the same room, the whole session syncs over the local network in single-digit milliseconds — and keeps working if the internet drops.
 - **Terminal CLI:** `codypaste connect file.ts` binds your local file to the session; keep vim, VS Code, or JetBrains. One static binary, no runtime, no package manager.
 - **Device pairing:** `codypaste serve --lan` hosts for the room; `connect --device` joins a teammate's machine; an offline mode works with no internet at all.
+- **Short join codes:** every host prints a 6-character code (`ABC-DEF`) that is easy to read aloud, type on a phone, or write on a whiteboard. `codypaste join ABC-DEF` resolves it over the local network.
+- **Discovery:** `codypaste discover` finds nearby sessions over mDNS/DNS-SD, with a local index fallback for networks that block multicast.
+- **Browser join page:** the relay serves a responsive page with the code, live status, QR, translations, and a PIN-gated command builder — no app install needed to see how to join.
+- **Translations:** English, Spanish, French, German, Hindi, Japanese, Portuguese, and Chinese for the terminal and the join page; `codypaste lang list`.
+- **Firewall help:** the host offers the exact inbound rule for TCP (relay) and UDP 5353 (discovery), and adds it automatically when it has the privilege. Ports reserved by Hyper-V/WSL are detected and skipped automatically.
 
 ## The stack question, answered
 
@@ -93,10 +125,18 @@ These are estimates, not quotes. Assumptions and line items live in [`docs/03-op
 ## Getting started (Phase 0, no cloud account needed)
 
 ```bash
-git clone <your-repo> && cd codypaste
+git clone https://github.com/thesubh213/codypaste && cd codypaste
 cp .env.example .env          # defaults point at local Postgres; secrets blank
 docker compose up -d db mailpit
 pnpm install && pnpm db:migrate && pnpm dev
+```
+
+The CLI is independent of the server and runs today:
+
+```bash
+cd cli
+make build && make test
+./dist/codypaste serve lesson.py --offline
 ```
 
 Nothing in Phase 0 costs money. When you are ready for a public URL, follow [Provisioning](./docs/05-build/provisioning.md) — it lists every key, where to get it, and what not to buy.
@@ -114,6 +154,6 @@ Nothing in Phase 0 costs money. When you are ready for a public URL, follow [Pro
 
 ## Next step
 
-Review and approve the docs baseline (see the [docs index](./docs/README.md) for status legend and review process), then start Phase 1 in the [roadmap](./docs/04-delivery/roadmap.md).
+Review the docs baseline (see the [docs index](./docs/README.md) for the status legend and review process), then start Phase 1 in the [roadmap](./docs/04-delivery/roadmap.md). The CLI is already shipping v1.0.0.
 
-License: TBD (AGPL-3.0 or Apache-2.0 recommended before any public repository).
+License: [AGPL-3.0](./LICENSE).

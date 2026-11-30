@@ -19,6 +19,7 @@ import (
 // Session is durable metadata about a session the CLI has seen.
 type Session struct {
 	ID        string `json:"id"`
+	ShortID   string `json:"shortId,omitempty"`
 	File      string `json:"file,omitempty"`
 	FileID    string `json:"fileId,omitempty"`
 	Language  string `json:"language,omitempty"`
@@ -39,6 +40,7 @@ type Session struct {
 // endpoint. ControlToken never appears in output.
 type Active struct {
 	ID           string `json:"id"`
+	ShortID      string `json:"shortId,omitempty"`
 	PID          int    `json:"pid"`
 	ControlURL   string `json:"controlUrl"`
 	ControlToken string `json:"controlToken"`

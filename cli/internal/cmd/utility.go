@@ -25,6 +25,7 @@ import (
 	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/entitlements"
 	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/codypaste/cli/internal/firewall"
 	"github.com/codypaste/cli/internal/fsutil"
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/output"
@@ -971,6 +972,7 @@ func newConfigCmd(g *Globals) *cobra.Command {
 
 func newDoctorCmd(g *Globals) *cobra.Command {
 	var net bool
+	var firewallCheck bool
 	var fsPath string
 	cmd := &cobra.Command{
 		Use:   "doctor",
@@ -1032,6 +1034,23 @@ func newDoctorCmd(g *Globals) *cobra.Command {
 				addNetworkChecks(g, push)
 			}
 
+			if firewallCheck {
+				port := config.DefaultServePort
+				if cfg != nil && cfg.File.Serve.Port > 0 {
+					port = cfg.File.Serve.Port
+				}
+				for _, rule := range []firewall.Rule{
+					firewall.StatusTCP(port),
+					firewall.StatusUDP(firewall.MDNSPort),
+				} {
+					detail := rule.Detail
+					if !rule.Supported {
+						detail += fmt.Sprintf(" · manual: %s", firewall.GuidanceFor(rule.Proto, rule.Port))
+					}
+					push("firewall "+strings.ToLower(rule.Proto), rule.Allowed, detail)
+				}
+			}
+
 			if fsPath != "" {
 				checkFile(g, fsPath, cfg, push)
 			}
@@ -1060,6 +1079,7 @@ func newDoctorCmd(g *Globals) *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&net, "net", false, "check DNS/TLS/WebSocket reachability")
+	cmd.Flags().BoolVar(&firewallCheck, "firewall", false, "check the relay and discovery firewall rules")
 	cmd.Flags().StringVar(&fsPath, "fs", "", "check filesystem permissions and limits for a file")
 	return cmd
 }

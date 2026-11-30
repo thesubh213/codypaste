@@ -22,6 +22,15 @@ const (
 	JSONSchema = 1
 )
 
+// Canonical project URLs. Everything the CLI prints or links to uses these.
+const (
+	PublicBase     = "https://codypaste.link"
+	RepoURL        = "https://github.com/thesubh213/codypaste"
+	ReleaseURL     = RepoURL + "/releases/latest"
+	InstallUnix    = "curl -fsSL " + PublicBase + "/install.sh | sh"
+	InstallWindows = "irm " + PublicBase + "/install.ps1 | iex"
+)
+
 // UserAgent identifies the CLI to the API. It is a variable so the injected
 // Version is reflected.
 var UserAgent = "codypaste-cli/" + Version

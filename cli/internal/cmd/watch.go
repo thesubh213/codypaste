@@ -17,6 +17,7 @@ import (
 	"github.com/codypaste/cli/internal/fsutil"
 	"github.com/codypaste/cli/internal/protocol"
 	"github.com/codypaste/cli/internal/relay"
+	"github.com/codypaste/cli/internal/shortid"
 	"github.com/codypaste/cli/internal/store"
 	"github.com/codypaste/cli/internal/syncfile"
 )
@@ -48,6 +49,7 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 	out := g.Output()
 	plan := planEntitlements(g)
 	sid := st.NewID()
+	code := shortid.NewCode()
 	localID := fsutil.Token(12)
 
 	var (
@@ -113,17 +115,21 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 	}
 
 	server, err := relay.New(relay.Config{
-		Mode:        relay.ModeOffline,
-		SessionID:   sid,
-		SessionName: hostname(),
-		HostName:    hostname(),
-		Docs:        docs,
-		Bind:        listen,
-		Port:        port,
-		Pin:         pin,
-		MaxPeers:    maxPeers,
-		DefaultRole: relay.RoleEditor,
-		TTL:         ttl,
+		Mode:         relay.ModeOffline,
+		SessionID:    sid,
+		SessionName:  hostname(),
+		HostName:     hostname(),
+		Docs:         docs,
+		Bind:         listen,
+		Port:         port,
+		Pin:          pin,
+		MaxPeers:     maxPeers,
+		DefaultRole:  relay.RoleEditor,
+		TTL:          ttl,
+		ShortID:      code,
+		Discover:     cfg.File.Serve.Discover == nil || *cfg.File.Serve.Discover,
+		DiscoveryDir: cfg.Dir(),
+		PortFallback: true,
 	})
 	if err != nil {
 		for _, f := range files {
@@ -148,6 +154,7 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 			return control.Status{
 				SessionID: sid,
 				Session:   hostname(),
+				ShortID:   code,
 				File:      fmt.Sprintf("%d files", len(files)),
 				Language:  "multi",
 				Mode:      "offline",
@@ -175,14 +182,14 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 	defer ctrl.Close()
 
 	_ = st.RegisterActive(store.Active{
-		ID: localID, PID: os.Getpid(), ControlURL: ctrl.URL(), ControlToken: ctrl.Token(),
+		ID: localID, ShortID: code, PID: os.Getpid(), ControlURL: ctrl.URL(), ControlToken: ctrl.Token(),
 		SessionID: sid, File: fmt.Sprintf("%d files", len(files)), Language: "multi",
 		Mode: "offline", Role: relay.RoleEditor,
 	})
 	defer func() {
 		_ = st.UnregisterActive(localID)
 		_ = st.SaveSession(store.Session{
-			ID: sid, File: fmt.Sprintf("%d files", len(files)), Language: "multi",
+			ID: sid, ShortID: code, File: fmt.Sprintf("%d files", len(files)), Language: "multi",
 			Mode: "offline", Role: relay.RoleEditor,
 		})
 		_ = server.Stop()
@@ -202,12 +209,13 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 		})
 	}
 	out.Result("watch", map[string]any{
-		"sessionId": sid, "files": len(files), "url": server.URL(), "pin": pin, "mode": "offline",
+		"sessionId": sid, "shortId": code, "files": len(files), "url": server.URL(), "pin": pin, "mode": "offline",
 		"docs": docsInfo,
 	})
 	if !g.JSON {
 		out.Human("%s session %s · %d files", out.Green("●"), out.Bold(sid), len(files))
 		out.Human("  -> %s", out.Cyan(server.URL()))
+		out.Human("  code %s", out.Bold(shortid.Format(code)))
 		out.Human("  pin %s", out.Bold(pin))
 		for _, f := range files {
 			out.Human("  watching %s · %s", f.path, f.lang)

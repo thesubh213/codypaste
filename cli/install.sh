@@ -1,16 +1,20 @@
 #!/bin/sh
-# CodyPaste CLI installer: one static binary, no package manager.
+# CodyPaste CLI installer: one static binary, no package manager, no runtime.
 #
-#   curl -fsSL https://get.codypaste.dev | sh
+#   curl -fsSL https://codypaste.link/install.sh | sh
+#
+# Downloads from GitHub Releases by default, verifies the published SHA-256,
+# and installs into ~/.local/bin.
 #
 # Environment:
-#   CODYPASTE_VERSION       install a specific version (default: latest)
-#   CODYPASTE_RELEASE_BASE  artifact base (default: https://get.codypaste.dev/releases)
+#   CODYPASTE_VERSION       install a specific tag (default: latest release)
+#   CODYPASTE_REPO          owner/name (default: thesubh213/codypaste)
+#   CODYPASTE_RELEASE_BASE  asset base URL (mirrors/self-hosting)
 #   CODYPASTE_INSTALL_DIR   install directory (default: ~/.local/bin)
-#   CODYPASTE_NO_VERIFY=1   skip signature verification (not recommended)
 set -eu
 
-BASE="${CODYPASTE_RELEASE_BASE:-https://get.codypaste.dev/releases}"
+REPO="${CODYPASTE_REPO:-thesubh213/codypaste}"
+BASE="${CODYPASTE_RELEASE_BASE:-https://github.com/$REPO/releases/download}"
 INSTALL_DIR="${CODYPASTE_INSTALL_DIR:-$HOME/.local/bin}"
 
 need() { command -v "$1" >/dev/null 2>&1 || { echo "error: $1 is required" >&2; exit 1; }; }
@@ -30,6 +34,7 @@ os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in
   linux) ;;
   darwin) ;;
+  mingw*|msys*|cygwin*) echo "error: on Windows run install.ps1 in PowerShell" >&2; exit 1 ;;
   *) echo "error: unsupported OS $os; on Windows use install.ps1" >&2; exit 1 ;;
 esac
 
@@ -41,45 +46,25 @@ case "$arch" in
   *) echo "error: unsupported architecture $arch" >&2; exit 1 ;;
 esac
 
-version="${CODYPASTE_VERSION:-}"
-tmpdir=$(mktemp -d)
-trap 'rm -rf "$tmpdir"' EXIT INT TERM
-
-if [ -z "$version" ]; then
+tag="${CODYPASTE_VERSION:-}"
+if [ -z "$tag" ]; then
   echo "resolving the latest release..."
-  fetch "$BASE/latest.json" > "$tmpdir/latest.json"
-  version=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$tmpdir/latest.json" | head -n 1)
-  [ -n "$version" ] || { echo "error: could not read the latest version" >&2; exit 1; }
+  tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  [ -n "$tag" ] || { echo "error: could not resolve the latest release" >&2; exit 1; }
 fi
 
 name="codypaste_${os}_${arch}"
-url="$BASE/$version/$name"
-echo "downloading $name $version"
+url="$BASE/$tag/$name"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT INT TERM
 
+echo "downloading $name $tag"
 download "$url" "$tmpdir/$name"
-download "$BASE/$version/checksums.txt" "$tmpdir/checksums.txt" || true
-download "$BASE/$version/checksums.txt.sig" "$tmpdir/checksums.txt.sig" || true
 
-if [ "${CODYPASTE_NO_VERIFY:-0}" != "1" ] && [ -s "$tmpdir/checksums.txt" ] && [ -s "$tmpdir/checksums.txt.sig" ]; then
-  if command -v openssl >/dev/null 2>&1; then
-    if download "$BASE/key.pub" "$tmpdir/key.pub" 2>/dev/null; then
-      if openssl pkeyutl -verify -pubin -inkey "$tmpdir/key.pub" -rawin \
-          -in "$tmpdir/checksums.txt" -sigfile "$tmpdir/checksums.txt.sig" >/dev/null 2>&1; then
-        echo "signature verified"
-      else
-        echo "error: checksums signature does not verify; refusing to install" >&2
-        exit 1
-      fi
-    else
-      echo "warning: no published key; skipping signature verification" >&2
-    fi
-  else
-    echo "warning: openssl is unavailable; skipping signature verification" >&2
-  fi
-fi
-
-if [ -s "$tmpdir/checksums.txt" ]; then
-  expected=$(grep "  ${name}$" "$tmpdir/checksums.txt" | awk '{print $1}')
+# Verify the SHA-256 published with the release. A mismatch is fatal.
+if download "$BASE/$tag/checksums.txt" "$tmpdir/checksums.txt" 2>/dev/null; then
+  expected=$(grep "  ${name}$" "$tmpdir/checksums.txt" | awk '{print $1}' | head -n 1)
   if [ -n "$expected" ]; then
     if command -v sha256sum >/dev/null 2>&1; then
       actual=$(sha256sum "$tmpdir/$name" | awk '{print $1}')
@@ -91,13 +76,31 @@ if [ -s "$tmpdir/checksums.txt" ]; then
       exit 1
     fi
     echo "checksum verified"
+  else
+    echo "warning: checksums.txt does not list $name" >&2
+  fi
+else
+  echo "warning: no checksums.txt for $tag; continuing over HTTPS" >&2
+fi
+
+# Optional Ed25519 signature over checksums.txt. OpenSSL 3 verifies Ed25519
+# without -rawin (that flag only applies to digest-based keys).
+if command -v openssl >/dev/null 2>&1 \
+   && download "$BASE/$tag/key.pub" "$tmpdir/key.pub" 2>/dev/null \
+   && download "$BASE/$tag/checksums.txt.sig" "$tmpdir/checksums.txt.sig" 2>/dev/null; then
+  if openssl pkeyutl -verify -pubin -inkey "$tmpdir/key.pub" \
+      -in "$tmpdir/checksums.txt" -sigfile "$tmpdir/checksums.txt.sig" >/dev/null 2>&1; then
+    echo "signature verified"
+  else
+    echo "error: checksums signature does not verify; refusing to install" >&2
+    exit 1
   fi
 fi
 
 mkdir -p "$INSTALL_DIR"
 chmod +x "$tmpdir/$name"
 mv "$tmpdir/$name" "$INSTALL_DIR/codypaste"
-echo "installed $INSTALL_DIR/codypaste ($version)"
+echo "installed $INSTALL_DIR/codypaste ($tag)"
 "$INSTALL_DIR/codypaste" version
 case ":$PATH:" in
   *":$INSTALL_DIR:"*) ;;

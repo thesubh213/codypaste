@@ -162,11 +162,21 @@ func TestRelayHTTPBasics(t *testing.T) {
 	}
 	body, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "CodyPaste relay") || !strings.Contains(string(body), "OFFLINE") {
+	if resp.StatusCode != 200 || !strings.Contains(string(body), "CodyPaste") ||
+		!strings.Contains(string(body), "Session code") || !strings.Contains(string(body), "Offline") {
 		t.Fatalf("index = %d %s", resp.StatusCode, body)
 	}
+	if !strings.Contains(string(body), info.ShortID) {
+		t.Fatalf("index does not show the short code %q", info.ShortID)
+	}
+	qrResp, qerr := client.Get(srv.URL() + "/qr.png")
+	if qerr != nil || qrResp.StatusCode != 200 {
+		t.Fatalf("qr.png = %v %v", qrResp, qerr)
+	}
+	qrResp.Body.Close()
 
 	for path, want := range map[string]int{
+		"/j/UNKNOWN":        404,
 		"/control/x":        404,
 		"/sync?doc=missing": 404,
 	} {

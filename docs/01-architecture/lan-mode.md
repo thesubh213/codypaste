@@ -84,7 +84,7 @@ sequenceDiagram
 {
   "v": 1,
   "jti": "01J9Z6V7DQ3FK9S0B2M4R8TXKD",
-  "iss": "https://codypaste.app",
+  "iss": "https://codypaste.link",
   "workspaceId": "01J9Z6V7DQ3FK9S0B2M4R8TXKA",
   "docs": ["01J9…B", "01J9…C"],
   "role": "editor",
@@ -118,24 +118,41 @@ Signing: Ed25519 with `kid`-rotated keys; the relay image pins the public keys a
 
 | Mechanism | Use |
 |---|---|
-| **QR code** | Classroom and in-room onboarding; encodes `http://<ip>:7331/#lease=…` |
+| **Short code** | `AW4-80M`; printed by every host, normalized on input, resolved via the local index or mDNS |
+| **QR code** | Classroom and in-room onboarding; encodes the relay join page (`http://<ip>:7331/j/<code>`) |
 | **Short LAN URL** | `http://codypaste.local:7331` when mDNS resolves; `http://192.168.x.y:7331` otherwise |
-| **mDNS advertisement** | `_codypaste._tcp` so OS-level tools and power users find the relay; browsers cannot browse mDNS |
-| **"Join a LAN session"** | Paste a LAN URL or scan; the app detects it is a relay by its `/relay-info` endpoint |
+| **mDNS advertisement** | `_codypaste._tcp` so `codypaste discover` and OS-level tools find the relay; browsers cannot browse mDNS |
+| **Local index** | `<config>/discovered/<CODE>.json`, used when multicast is blocked and for same-machine codes |
+| **Browser join page** | Relay-served responsive page: code, live peers/expiry, QR, PIN-gated command builder, translations |
+
+### 5.1 Discovery contract (v1.0)
+
+- Advertisements carry `code`, `name`, `mode`, `file`, `lang`, `ver`, `url`,
+  `tls`, and `pin` (0/1) in the TXT record. The PIN and file contents are never
+  advertised.
+- Announcements use DNS TTL 120, refresh every 90 s, and send a TTL-0 goodbye on
+  stop. The implementation is dependency-free (`internal/discovery`) and handles
+  compressed names for interop with Avahi/Bonjour.
+- `codypaste discover` merges mDNS results with the local index and probes
+  `/relay-info` so stale entries are hidden. `codypaste join <code>` resolves in
+  the same order (index → mDNS) and verifies the relay before syncing.
+- `--no-discover` keeps a session off mDNS and the index; the URL/QR still work.
 
 UX rules:
 
 1. A LAN session is **visibly labeled** with a badge and a `/relay-info` panel (site, expiry, role, TLS mode).
 2. The lease travels in the **URL fragment**, never the query string, so it is not sent to the relay in request lines or referrers.
-3. Starting a relay is a copy-paste command with a QR rendered in the terminal; no account needed on the relay machine.
+3. Starting a relay is a copy-paste command with a QR rendered in the terminal and a 6-character code in the banner; no account needed on the relay machine.
 4. Joining never asks for an account. Claiming later still works, and the merged state is what gets claimed.
 5. Ending a session shows what will happen to unsynced content (sync now / keep locally / discard).
+6. The browser page never embeds the PIN; it is verified through the same rate-limited `/join` endpoint and only then filled into the copyable command.
+7. The host offers the exact inbound firewall rule (TCP relay + UDP 5353) and applies it when privileged; reserved/busy ports fall back automatically and are announced.
 
 ## 6. Transport and app delivery
 
 **The relay serves the app shell itself.** This is not cosmetic:
 
-- Same-origin means no CORS and no **Private Network Access** preflight. Chrome's PNA rules make a public `https://codypaste.app` page connecting to a private `ws://192.168.x.y` fragile or blocked. Serving the app from the relay sidesteps the whole class of problems.
+- Same-origin means no CORS and no **Private Network Access** preflight. Chrome's PNA rules make a public `https://codypaste.link` page connecting to a private `ws://192.168.x.y` fragile or blocked. Serving the app from the relay sidesteps the whole class of problems.
 - The bundle is the same build artifact as the CDN deployment (one build, two origins), so behavior cannot drift.
 - Offline-first still applies: IndexedDB is per-origin, so LAN-origin drafts are separate from cloud-origin drafts. On claim/publish the relay syncs; local drafts are not silently merged across origins — the UI states this when switching origins.
 

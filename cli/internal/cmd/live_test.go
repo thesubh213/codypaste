@@ -191,7 +191,7 @@ func TestOpenCommand(t *testing.T) {
 	if _, err := captureRoot(t, g2, "open", "https://example.test/x"); err != nil {
 		t.Fatal(err)
 	}
-	if len(opened) != 2 || opened[0] != "https://codypaste.app/p/ABC123" || opened[1] != "https://example.test/x" {
+	if len(opened) != 2 || opened[0] != "https://codypaste.link/p/ABC123" || opened[1] != "https://example.test/x" {
 		t.Fatalf("opened = %v", opened)
 	}
 	openURL = func(string) error { return errors.New("no browser") }

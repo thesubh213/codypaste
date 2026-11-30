@@ -64,6 +64,9 @@ type RelayInfo struct {
 	Authority   string    `json:"authority"`
 	SessionID   string    `json:"sessionId"`
 	Session     string    `json:"session"`
+	ShortID     string    `json:"shortId"`
+	JoinURL     string    `json:"joinUrl"`
+	ShortURL    string    `json:"shortUrl"`
 	Docs        []DocInfo `json:"docs"`
 	Peers       int       `json:"peers"`
 	MaxPeers    int       `json:"maxPeers"`
@@ -265,6 +268,7 @@ func NewControlClient(base, token string) *ControlClient {
 type ControlStatus struct {
 	SessionID    string          `json:"sessionId"`
 	Session      string          `json:"session"`
+	ShortID      string          `json:"shortId,omitempty"`
 	File         string          `json:"file,omitempty"`
 	Language     string          `json:"language,omitempty"`
 	Mode         string          `json:"mode"`

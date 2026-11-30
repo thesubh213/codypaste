@@ -5,8 +5,9 @@ covers the parts that run **without a server** — offline and LAN collaboration
 device pairing, TLS, spill recovery, history, local execution — and the parts
 that need the cloud API (not in this repository yet).
 
-> **Repository status: private.** Keep it that way until you are ready to
-> publish. The CLI itself never uploads files in offline/LAN mode.
+> **Status: v1.0.0 public release.** Binaries are published on
+> [GitHub Releases](https://github.com/thesubh213/codypaste/releases). The CLI
+> never uploads files in offline/LAN mode.
 
 ---
 
@@ -15,6 +16,9 @@ that need the cloud API (not in this repository yet).
 | Feature | Status | Needs the cloud API? |
 |---|---|---|
 | `serve`, `connect --offline`, `join <lan-url>`, `--device` | Working | No |
+| Short join codes (`join ABC-DEF`), `discover`, browser join page | Working | No |
+| Translations (`codypaste lang list/set`), terminal + browser | Working | No |
+| Automatic firewall rules (TCP relay + UDP 5353 discovery) | Working (best effort) | No |
 | Local file ↔ session sync, conflict policies, dirty hold | Working | No |
 | PIN pairing, one-time pairing tokens, key pinning | Working | No |
 | Self-signed TLS relay with explicit CA trust | Working | No |
@@ -68,18 +72,32 @@ sudo install -m 0755 codypaste /usr/local/bin/codypaste
 codypaste version
 ```
 
+### One-line install
+
+```bash
+# Linux
+curl -fsSL https://codypaste.link/install.sh | sh
+```
+
+```powershell
+# Windows
+irm https://codypaste.link/install.ps1 | iex
+```
+
+The installers resolve the latest GitHub release, verify its SHA-256, install
+into `~/.local/bin` or `%LOCALAPPDATA%\CodyPaste\bin`, and print `codypaste
+version`. Set `CODYPASTE_VERSION` to pin a tag, or `CODYPASTE_RELEASE_BASE` for a
+mirror. Releases are currently unsigned; checksums are published with every
+release and `codypaste update` fails closed until a signing key is configured.
+
 ### Diagnostics
 
 ```bash
 codypaste doctor                 # config + filesystem + environment
 codypaste doctor --net           # API/DNS/TLS/WS reachability (cloud)
+codypaste doctor --firewall      # relay TCP + discovery UDP rules
 codypaste doctor --fs ./file.py  # permissions/limits for one bound file
 ```
-
-> The `install.ps1` / `install.sh` scripts target a hosted, signed release feed
-> (`get.codypaste.dev`) that is not live yet. For now, build from source as
-> above. The same scripts work later when the feed and signing key are
-> published.
 
 ---
 
@@ -131,11 +149,16 @@ codypaste serve .\lesson.py --offline
 You will see a banner like:
 
 ```
-  session   ...
-  file      C:\work\lesson.py
-  ->        http://192.168.1.42:7331
-  pin       4821
-  mode      offline · host authority
+  ● CodyPaste  session KVH359RB95WD
+  file       C:\work\lesson.py · python
+  editor     your editor
+  mode       offline
+  role       editor
+  link       http://192.168.1.42:7331
+  code       AW4-80M
+  pin        4821
+  join       codypaste join AW4-80M --pin 4821 --file lesson.py
+  authority  ▲ OFFLINE · this machine is the only copy
 ```
 
 - `--offline` means **no cloud contact at all**. The host is the authority.
@@ -143,7 +166,12 @@ You will see a banner like:
   it explicitly labels itself `OFFLINE · host authority` rather than pretending
   to be cloud-backed.
 - `--pin 4821` fixes the PIN; otherwise a 4-digit PIN is generated.
-- `--port 7444` changes the port (default `7331`).
+- `--port 7444` changes the port (default `7331`). If the port is busy **or
+  reserved by Windows (Hyper-V/WSL)**, the host automatically moves to the next
+  free port, warns, and prints the correct URL.
+- `--no-discover` keeps the session off mDNS and out of `discover`.
+- `--firewall auto|on|off` controls automatic firewall rules (`auto` adds the
+  rule when it has the privilege and prints the exact command otherwise).
 - `--max-peers 10` limits the room (1–50, default 25; plan-capped).
 - `--ttl 2h` auto-stops the session (default 8h, max 8h).
 - `--role viewer` makes joiner read-only by default; `editor` is the default.
@@ -259,6 +287,57 @@ Ctrl+C                           # on the host: stop the whole session
   explicitly. VPN ranges such as Tailscale's `100.64.0.0/10` are not considered
   private by the CLI; it will require `--i-know-this-is-public`. Only do that
   when the VPN is encrypted and trusted, and add `--tls`.
+
+---
+
+### 3.7 Join by code, and discover nearby rooms
+
+Typing an IP is the worst part of LAN collaboration. Every host prints a
+6-character **session code** (`AW4-80M`) built from an unambiguous alphabet
+(no I, L, O, or U). It is not a secret: the PIN still authorizes the join.
+
+```powershell
+# On any machine on the same network
+codypaste discover
+codypaste join AW4-80M --pin 4821 --file .\lesson.py --take-remote
+```
+
+`discover` merges two sources:
+
+1. **mDNS/DNS-SD** (`_codypaste._tcp.local`): real-time advertisements from every
+   CodyPaste host on the LAN. Safer for shared networks than scanning.
+2. **The local index**: hosts write a small record under
+   `<config>/discovered/<CODE>.json`, so discovery still works when multicast
+   is blocked (guest Wi-Fi, some Windows firewall profiles, containers).
+
+Useful flags:
+
+- `--timeout 5s` listens longer on slow networks.
+- `--no-mdns` uses only the local index.
+- `--json` returns `{services:[…], count}` for scripts.
+- `join` accepts the code with or without the dash (`AW480M` or `AW4-80M`).
+
+A join by code verifies `/relay-info` and falls back from a stale index entry to
+a fresh mDNS lookup before giving up. The session's code appears in every banner,
+`status`, the browser page, and the JSON events.
+
+### 3.8 The browser join page
+
+Open the printed `link` (or pass `--open` to `serve`) on any device:
+
+- Large session code with one-tap copy.
+- Live peer count, expiry countdown, file/language/mode, and PIN status
+  refreshed from `/relay-info` every few seconds.
+- A PIN field that verifies against the relay (rate-limited exactly like the
+  CLI) and then reveals the ready-to-paste `codypaste join …` command with the
+  PIN already filled in.
+- A QR code pointing at the page, so a phone can scan the host's screen.
+- A language selector covering all shipped translations.
+- The exact firewall command for the host's port if a peer cannot connect.
+
+The page is informational by design: it does not edit files and never embeds the
+PIN in HTML. With `--tls`, browsers warn about the self-signed certificate until
+you install `relay-ca.pem`; the page itself works the same over HTTP or HTTPS.
 
 ---
 
@@ -441,7 +520,7 @@ codypaste auth login
 codypaste auth whoami
 codypaste create .\snippet.ts --language typescript --qr
 codypaste connect .\server.ts              # cloud create + bind
-codypaste join https://codypaste.app/p/7FQ2K9XW3MBT --file .\server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file .\server.ts
 codypaste publish --session <offline-id>
 codypaste ls
 codypaste open 7FQ2K9XW3MBT
@@ -449,7 +528,7 @@ codypaste invite --email teammate@example.com --role editor
 codypaste run .\main.go --sandbox
 ```
 
-- Default API: `https://api.codypaste.app`; override with `--api` or
+- Default API: `https://api.codypaste.link`; override with `--api` or
   `CODYPASTE_API`.
 - For a local API on loopback, plain HTTP is allowed with
   `--insecure-localhost`; otherwise certificate errors are fatal and there is
@@ -483,8 +562,8 @@ Useful defaults:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `api` | `https://api.codypaste.app` | Cloud API base |
-| `app_url` | `https://codypaste.app` | Web app base (links/open) |
+| `api` | `https://api.codypaste.link` | Cloud API base |
+| `app_url` | `https://codypaste.link` | Web app base (links/open) |
 | `sync.debounce_ms` | `150` | File-settle window after a save |
 | `sync.apply_window_ms` | `300` | Echo-suppression window |
 | `sync.max_file_bytes` | `2097152` (2 MiB) | Text file size limit |
@@ -493,6 +572,9 @@ Useful defaults:
 | `serve.port` | `7331` | Relay port |
 | `serve.max_peers` | `25` | Room size (plan-capped) |
 | `serve.tls` | `false` | Self-signed TLS |
+| `serve.discover` | `true` | Advertise over mDNS + the local index |
+| `serve.firewall` | `auto` | Firewall handling: `auto` / `on` / `off` |
+| `language` | ambient locale | `en`, `es`, `fr`, `de`, `hi`, `ja`, `pt`, `zh` |
 | `entitlements.cache_ttl_s` | `300` | Plan cache freshness |
 | `entitlements.grace_offline` | `true` | Use the last cached plan offline |
 
@@ -509,6 +591,9 @@ Environment variables that matter in practice:
 | `CODYPASTE_LEASE_VERIFY_KEYS` | JSON `kid → base64` Ed25519 keys for online LAN leases |
 | `CODYPASTE_SERVE_LISTEN` | Default listen address |
 | `CODYPASTE_SERVE_PORT` | Default port |
+| `CODYPASTE_SERVE_DISCOVER=0` | Disable mDNS advertising |
+| `CODYPASTE_FIREWALL` | Default firewall mode: `auto`/`on`/`off` |
+| `CODYPASTE_LANG` | UI language (`en`, `hi`, …) |
 | `CODYPASTE_SYNC_MAX_FILE_BYTES` | Override the text size limit |
 | `CODYPASTE_SYNC_CONFLICT` | Default conflict policy |
 | `CODYPASTE_NO_UPDATE=1` | Disable update checks |
@@ -517,6 +602,25 @@ Environment variables that matter in practice:
 
 Telemetry sends nothing unless `CODYPASTE_TELEMETRY_URL` is configured by an
 operator. Offline/LAN usage is local.
+
+### Languages
+
+The terminal and the browser join page share one catalog: English, Spanish,
+French, German, Hindi, Japanese, Portuguese, and Chinese.
+
+```powershell
+codypaste lang                 # active language + the list
+codypaste lang list
+codypaste lang set hi          # persist in config.toml
+codypaste --lang ja discover   # one-off override
+$env:CODYPASTE_LANG = "es"     # per-shell override
+```
+
+Precedence is `--lang` → `CODYPASTE_LANG` → `language` in config → the ambient
+locale (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`) → English. Unknown values
+are a usage error, never a silent English fallback. `--json` output keeps stable
+event names and field names in English; only human text is translated. The join
+page also negotiates `Accept-Language` and offers a selector.
 
 ---
 
@@ -534,10 +638,18 @@ operator. Offline/LAN usage is local.
    `/relay-info` is public and returns JSON when the relay is reachable.
 3. Allow the port/binary through the host firewall:
 
+   **Automatic:** `codypaste serve …` tries to add a Private-profile inbound
+   rule for the relay TCP port and UDP 5353 (discovery) when it is running with
+   administrator/root privileges. Without privileges it prints the exact rule to
+   run. Check the state with `codypaste doctor --firewall`.
+
    **Windows (admin PowerShell, Private profile only):**
    ```powershell
    New-NetFirewallRule -DisplayName "CodyPaste LAN 7331" `
      -Direction Inbound -Protocol TCP -LocalPort 7331 `
+     -Action Allow -Profile Private
+   New-NetFirewallRule -DisplayName "CodyPaste discovery" `
+     -Direction Inbound -Protocol UDP -LocalPort 5353 `
      -Action Allow -Profile Private
    ```
    Or allow only the binary:
@@ -546,12 +658,26 @@ operator. Offline/LAN usage is local.
      -Direction Inbound -Program "C:\path\to\codypaste.exe" `
      -Action Allow -Profile Private
    ```
-   **Linux:** `sudo ufw allow 7331/tcp` (or firewalld:
-   `sudo firewall-cmd --add-port=7331/tcp --permanent && sudo firewall-cmd --reload`).
+   **Linux:** `sudo ufw allow 7331/tcp && sudo ufw allow 5353/udp` (or firewalld:
+   `sudo firewall-cmd --add-port=7331/tcp --add-port=5353/udp --permanent && sudo firewall-cmd --reload`).
    **macOS:** allow incoming connections for the binary in System Settings →
    Network → Firewall.
 4. If the banner prints the wrong adapter, pass `--listen <LAN-IP>`.
-5. If the port is busy, use `--port 7444` on both sides (the URL changes too).
+5. If the port is busy **or reserved by Hyper-V/WSL**, the host already moves to
+   the next free port and prints a warning. To pin one, pass `--port 7444` on
+   both sides (the URL and code change too).
+6. Peer discovery (`codypaste discover`) needs UDP 5353 and multicast. On
+   networks that block it, the host's local index still lets a different process
+   on the **same machine** resolve the code; across machines, use the URL. Allow
+   UDP 5353, or set `--no-discover` and share the URL.
+
+### “bind: An attempt was made to access a socket in a way forbidden by its access permissions”
+
+Windows reserves port ranges for Hyper-V/WSL (`netsh interface ipv4 show
+excludedportrange protocol=tcp`). The default `7331` can fall inside one. The CLI
+detects the failed bind and automatically uses the next free port; look for the
+`port … unavailable; serving on …` warning. Pass `--port` outside the reserved
+ranges to pin a specific port.
 
 ### Exit 10 — pairing failed
 
@@ -625,9 +751,17 @@ feed when it exists. Do not disable OS security to run the CLI.
 
 ## 13. Security notes for your setup
 
-- The repository is private; the binary and docs are not published.
+- The repository's code is public; usage stays local unless you point it at the
+  cloud API.
 - `--offline` makes **no cloud calls**. Telemetry is inert unless an operator
   sets `CODYPASTE_TELEMETRY_URL`.
+- Discovery advertises the **session name, short code, file name, language, mode,
+  and whether a PIN is required** over mDNS (and writes the same record under
+  `<config>/discovered/`). It never advertises the PIN or file contents. Use
+  `--no-discover` on shared networks where that metadata is sensitive.
+- The browser join page is informational and embeds no PIN. The PIN is verified
+  server-side (same rate limiter as the CLI) and only then filled into the
+  command text in the browser.
 - LAN relays bind a private interface by default. `0.0.0.0`, a public IP, or
   `public` requires `--i-know-this-is-public` and prints a warning. Do not
   expose a relay to the internet; use a VPN or TLS + a firewall if you must.
@@ -675,8 +809,17 @@ and `code`/`message` fields on errors.
 # Host a file for the room
 codypaste serve .\lesson.py --offline
 
+# Find nearby rooms and join one by its 6-character code
+codypaste discover
+codypaste join AW4-80M --pin 4821 --file .\lesson.py --take-remote
+
 # Host with a fixed PIN, TLS, and crash-safe history
 codypaste serve .\lesson.py --offline --pin 4821 --tls --spill .\.spill
+
+# Firewall + language
+codypaste doctor --firewall
+codypaste lang list
+codypaste lang set hi
 
 # Peer: pair once, then join
 codypaste device add ayesha --host 192.168.1.42:7331 --code 4821
