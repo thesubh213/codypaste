@@ -94,4 +94,7 @@ func TestNewZero(t *testing.T) {
 	if New(0) != "" || New(-1) != "" {
 		t.Fatal("expected empty code for non-positive length")
 	}
+	if Encode(nil, 6) != "" || Encode([]byte{}, 6) != "" {
+		t.Fatal("expected empty code for empty input")
+	}
 }

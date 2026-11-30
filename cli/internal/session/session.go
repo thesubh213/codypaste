@@ -200,7 +200,9 @@ func New(cfg Config) (*Runtime, error) {
 	if cfg.SessionID == "" {
 		cfg.SessionID = store.NewID()
 	}
-	if cfg.ShortID == "" {
+	// Only hosts own a code. A cloud/device client displays the host's code
+	// when it learns one; it must not invent a meaningless local code.
+	if cfg.ShortID == "" && cfg.Serve {
 		cfg.ShortID = shortid.NewCode()
 	}
 	if cfg.Role == "" {
@@ -634,6 +636,9 @@ func (r *Runtime) startRelay() error {
 		return exitcode.Networkf("%v", err)
 	}
 	r.relay = srv
+	if r.cfg.ShortID == "" {
+		r.cfg.ShortID = srv.ShortID()
+	}
 	if srv.Port() != r.cfg.Port && r.cfg.Out != nil {
 		r.cfg.Out.Warn("port %d is unavailable (reserved or in use); serving on %d instead", r.cfg.Port, srv.Port())
 	}
@@ -752,6 +757,9 @@ func (r *Runtime) startClient() error {
 		cancel()
 		if jerr == nil {
 			target.Token = res.Token
+			if res.Role != "" {
+				r.setRoleName(res.Role)
+			}
 			if res.SessionID != "" {
 				r.cfg.SessionID = res.SessionID
 			}
@@ -785,6 +793,7 @@ func (r *Runtime) startClient() error {
 		}
 	}
 	conn := client.New(target)
+	conn.SetRole(r.roleName())
 	if r.bridge != nil {
 		conn.SetSink(bridgeSink{b: r.bridge})
 		conn.OnRemoteUpdate = func(update []byte) {
@@ -1363,6 +1372,9 @@ func (r *Runtime) statusLineText() string {
 	}
 	if role != "" {
 		segs = append(segs, segment{role, out.Dim(" · "), 30})
+	}
+	if r.cfg.ShortID != "" {
+		segs = append(segs, segment{"code " + shortid.Format(r.cfg.ShortID), out.Dim(" · "), 45})
 	}
 	if r.pin != "" && r.cfg.Serve {
 		segs = append(segs, segment{"pin " + r.pin, out.Dim(" · "), 40})

@@ -190,7 +190,9 @@ a strict CSP, and never embeds the PIN or file contents.
 
 `internal/i18n` ships English, Spanish, French, German, Hindi, Japanese,
 Portuguese, and Chinese. The terminal and the join page share one catalog, so a
-translation gap falls back to English instead of an empty string.
+translation gap falls back to English instead of an empty string. User-facing
+labels, banners, discovery output, and the join page are translated; low-level
+diagnostics and long-form error details stay in English.
 
 ```bash
 codypaste lang list
@@ -300,7 +302,7 @@ go test ./... -count=1
 GOARCH=amd64 CGO_ENABLED=1 CC=gcc go test -race ./... -count=1
 ```
 
-The suite is 286 test functions across 27 packages; the full race-detector run is
+The suite is 288 test functions across 27 packages; the full race-detector run is
 clean. In-process integration tests cover a live serve session, the multi-file
 watch host, serve/relay auto-stop, device add/pair/ping/rename/remove, the
 browser device-login flow, the signed update check, short-code discovery/join,

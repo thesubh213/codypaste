@@ -102,7 +102,7 @@ func Format(code string) string {
 // Encode converts a byte slice into a code of the requested length, useful for
 // deterministic derivation (sessions, tests).
 func Encode(data []byte, n int) string {
-	if n <= 0 {
+	if n <= 0 || len(data) == 0 {
 		return ""
 	}
 	out := make([]byte, n)

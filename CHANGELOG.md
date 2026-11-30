@@ -4,6 +4,25 @@ All notable changes to CodyPaste are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] — 2026-11-30
+
+### Fixed
+
+- Discovery only probes http(s) URLs on private, loopback, or `.local` hosts;
+  the public cloud-metadata address is rejected explicitly, so a hostile mDNS
+  advertisement cannot redirect the CLI at an internal endpoint.
+- Short codes are only generated for hosts. A cloud or device client no longer
+  prints a made-up local code; LAN joins show the host's real code.
+- The negotiated role from a PIN join is applied to the session and the client,
+  and `--read-only`/`--no-write` bindings display as viewers.
+- `run` reports a clear constraint error when `python`, `node`, or `bun` is
+  missing instead of failing with an empty executable name.
+- The live status footer includes the session code.
+- `install.sh` explains that macOS binaries are not published in v1.0 instead of
+  attempting a 404 download.
+- Discovery tests cover URL probing, short-id encoding of empty input, and the
+  normalised short-id contract.
+
 ## [1.0.0] — 2026-11-30
 
 The first public release: one static binary, Linux and Windows.
@@ -66,4 +85,5 @@ The first public release: one static binary, Linux and Windows.
 - `install.sh` verifies Ed25519 signatures without the OpenSSL `-rawin` flag,
   which Ed25519 keys reject; `release.sh` now publishes the matching `key.pub`.
 
+[1.0.1]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.1
 [1.0.0]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.0
