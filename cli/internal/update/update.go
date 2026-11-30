@@ -86,7 +86,8 @@ func Check(ctx context.Context, base string) (*Manifest, bool, error) {
 	return &m, newer(m.Version, buildinfo.Version), nil
 }
 
-// newer compares dotted versions, treating prereleases as older.
+// newer compares the numeric core of dotted versions. Prerelease suffixes are
+// ignored: the feed points at stable GitHub releases.
 func newer(candidate, current string) bool {
 	c := parseVersion(candidate)
 	d := parseVersion(current)

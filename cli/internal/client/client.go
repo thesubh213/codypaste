@@ -201,6 +201,16 @@ func (s *Session) Role() string {
 	return s.role
 }
 
+// SetRole records the role returned by an HTTP join before the socket opens.
+func (s *Session) SetRole(role string) {
+	if role == "" {
+		return
+	}
+	s.mu.Lock()
+	s.role = role
+	s.mu.Unlock()
+}
+
 // Peers returns a snapshot of the peer list.
 func (s *Session) Peers() []PeerInfo {
 	s.mu.Lock()

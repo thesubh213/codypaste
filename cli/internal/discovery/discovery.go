@@ -15,6 +15,8 @@ package discovery
 
 import (
 	"encoding/json"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -56,6 +58,35 @@ type Service struct {
 
 // DisplayCode returns the grouped form used in tables.
 func (s Service) DisplayCode() string { return shortid.Format(s.ShortID) }
+
+// ProbeableURL reports whether an advertised URL may be contacted by discovery.
+// mDNS data is unauthenticated, so a hostile advertisement must not be able to
+// point the CLI at a public host or a cloud metadata endpoint. Local-index
+// records are written by this machine and are trusted separately.
+func ProbeableURL(raw string) bool {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || strings.HasSuffix(host, ".local") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	// Block the link-local cloud metadata address explicitly; other link-local
+	// addresses are legitimate on APIPA networks.
+	if ip.Equal(net.IPv4(169, 254, 169, 254)) {
+		return false
+	}
+	return ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()
+}
 
 // Record is the local-index form of a Service, durable across processes.
 type Record struct {

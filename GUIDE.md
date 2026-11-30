@@ -620,7 +620,9 @@ Precedence is `--lang` → `CODYPASTE_LANG` → `language` in config → the amb
 locale (`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`) → English. Unknown values
 are a usage error, never a silent English fallback. `--json` output keeps stable
 event names and field names in English; only human text is translated. The join
-page also negotiates `Accept-Language` and offers a selector.
+page also negotiates `Accept-Language` and offers a selector. Banners, discovery,
+language, firewall labels, and the join page are translated; low-level protocol
+diagnostics and detailed error strings remain in English.
 
 ---
 

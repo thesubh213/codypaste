@@ -184,6 +184,29 @@ func TestMergePrefersNetwork(t *testing.T) {
 	}
 }
 
+func TestProbeableURL(t *testing.T) {
+	cases := map[string]bool{
+		"http://192.168.1.5:7331":     true,
+		"http://10.0.0.4:7331/":       true,
+		"http://172.16.3.2":           true,
+		"https://127.0.0.1:7331":      true,
+		"http://localhost:7331":       true,
+		"http://codypaste.local:7331": true,
+		"http://169.254.1.2:7331":     true,
+		"http://169.254.169.254":      false,
+		"http://8.8.8.8":              false,
+		"https://example.com":         false,
+		"file:///etc/passwd":          false,
+		"ftp://192.168.1.2":           false,
+		"":                            false,
+	}
+	for raw, want := range cases {
+		if got := ProbeableURL(raw); got != want {
+			t.Errorf("ProbeableURL(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func TestHostLabel(t *testing.T) {
 	label := hostLabel()
 	if label == "" || strings.ContainsAny(label, "._") {

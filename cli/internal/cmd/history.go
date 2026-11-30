@@ -1185,9 +1185,15 @@ func interpreterFor(lang, path string) (string, []string, error) {
 	case "go":
 		return "go", []string{"run", path}, nil
 	case "python":
-		return firstNonEmpty(lookup("python3"), lookup("python")), []string{path}, nil
+		if interp := firstNonEmpty(lookup("python3"), lookup("python")); interp != "" {
+			return interp, []string{path}, nil
+		}
+		return "", nil, exitcode.Constraintf("python is not installed or not on PATH")
 	case "javascript", "text":
-		return firstNonEmpty(lookup("node"), lookup("bun")), []string{path}, nil
+		if interp := firstNonEmpty(lookup("node"), lookup("bun")); interp != "" {
+			return interp, []string{path}, nil
+		}
+		return "", nil, exitcode.Constraintf("node or bun is required to run JavaScript")
 	case "typescript":
 		if bun := lookup("bun"); bun != "" {
 			return bun, []string{"run", path}, nil

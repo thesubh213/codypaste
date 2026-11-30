@@ -312,6 +312,10 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		discover = false
 	}
 	firewallMode := firstNonEmpty(f.firewall, cfg.File.Serve.Firewall, "auto")
+	role := firstNonEmpty(f.role, relay.RoleEditor)
+	if f.readOnly || f.noWrite {
+		role = relay.RoleViewer
+	}
 	return session.Config{
 		Out:             out,
 		ConfigDir:       cfg.Dir(),
@@ -319,7 +323,7 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		SessionID:       sid,
 		File:            path,
 		Language:        lang,
-		Role:            firstNonEmpty(f.role, relay.RoleEditor),
+		Role:            role,
 		Serve:           serve,
 		Listen:          listen,
 		Port:            port,
@@ -896,6 +900,9 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 			if sc.Language == "" {
 				sc.Language = "text"
 			}
+			if readOnly || noWrite {
+				sc.Role = relay.RoleViewer
+			}
 			if conflict != "" {
 				sc.Conflict = conflict
 			}
@@ -1009,7 +1016,7 @@ func shortTarget(g *Globals, cfg *config.Config, raw string) (string, discovery.
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
 	defer cancel()
-	if svc, ok := discovery.Resolve(ctx, code, 2*time.Second); ok && svc.URL != "" {
+	if svc, ok := discovery.Resolve(ctx, code, 2*time.Second); ok && svc.URL != "" && discovery.ProbeableURL(svc.URL) {
 		return try(svc.URL, discovery.Record{
 			ShortID: svc.ShortID, Name: svc.Name, URL: svc.URL, Mode: svc.Mode,
 			File: svc.File, Language: svc.Language, PinRequired: svc.PinRequired,

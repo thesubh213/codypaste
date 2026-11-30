@@ -33,7 +33,7 @@ fi
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in
   linux) ;;
-  darwin) ;;
+  darwin) echo "error: macOS binaries are not published in v1.0; build from source with 'cd cli && make build'" >&2; exit 1 ;;
   mingw*|msys*|cygwin*) echo "error: on Windows run install.ps1 in PowerShell" >&2; exit 1 ;;
   *) echo "error: unsupported OS $os; on Windows use install.ps1" >&2; exit 1 ;;
 esac

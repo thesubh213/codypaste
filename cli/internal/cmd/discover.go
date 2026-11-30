@@ -112,7 +112,7 @@ Join the result with: codypaste join <CODE> [--pin <PIN>] [--file <path>]`,
 
 // enrichService confirms a candidate is live and fills the live fields.
 func enrichService(svc *discovery.Service) bool {
-	if svc.URL == "" {
+	if svc.URL == "" || !discovery.ProbeableURL(svc.URL) {
 		return false
 	}
 	rc, err := client.NewRelayClient(svc.URL, 1500*time.Millisecond)
