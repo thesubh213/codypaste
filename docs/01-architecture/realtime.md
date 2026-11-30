@@ -66,7 +66,7 @@ Encoding rules:
 ```
 WSS /sync?doc=01J9Z6V7DQ3FK9S0B2M4R8TXKA
 Cookie: __Host-codypaste-session=<opaque, signed>
-Origin: https://codypaste.app
+Origin: https://codypaste.link
 ```
 
 ### 3.2 Transport profiles

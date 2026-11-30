@@ -133,16 +133,30 @@ func ReadFileLimit(path string, limit int64) ([]byte, error) {
 }
 
 // Token returns a cryptographically random uppercase token of n characters
-// from an unambiguous base32 alphabet.
+// from an unambiguous base32 alphabet. Bytes are rejection-sampled so every
+// character is exactly equally likely (256 is not a multiple of 30).
 func Token(n int) string {
 	const alphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
-	buf := make([]byte, n)
-	if _, err := rand.Read(buf); err != nil {
-		panic(fmt.Errorf("crypto/rand failed: %w", err))
+	if n <= 0 {
+		return ""
 	}
-	out := make([]byte, n)
-	for i, b := range buf {
-		out[i] = alphabet[int(b)%len(alphabet)]
+	// 256 - (256 % 30) = 240; bytes at or above the cutoff are discarded.
+	const cutoff = 256 - (256 % len(alphabet))
+	out := make([]byte, 0, n)
+	buf := make([]byte, n+16)
+	for len(out) < n {
+		if _, err := rand.Read(buf); err != nil {
+			panic(fmt.Errorf("crypto/rand failed: %w", err))
+		}
+		for _, b := range buf {
+			if int(b) >= cutoff {
+				continue
+			}
+			out = append(out, alphabet[int(b)%len(alphabet)])
+			if len(out) == n {
+				break
+			}
+		}
 	}
 	return string(out)
 }

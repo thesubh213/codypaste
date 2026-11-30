@@ -11,7 +11,7 @@ The public contract between the SPA and the backend. REST for state, WebSocket f
 
 | Concern | Rule |
 |---|---|
-| Base URL | `https://codypaste.app` (same origin as the app); no separate API hostname at launch |
+| Base URL | `https://codypaste.link` (same origin as the app); no separate API hostname at launch |
 | Versioning | `/v1/…` path prefix. Breaking changes require `/v2` or a documented additive migration |
 | Auth | Cookie `__Host-codypaste-session` (HTTP-only, Secure, SameSite=Lax). Anonymous identities use the same cookie shape. No `Authorization: Bearer` from the browser |
 | CSRF | Double-submit token for state-changing requests; `Origin` validated |
@@ -97,7 +97,7 @@ Anonymous identity is created implicitly by `POST /v1/pads` and returned as a co
 {
   "padId": "01J9Z6V7DQ3FK9S0B2M4R8TXKA",
   "fileId": "01J9Z6V7DQ3FK9S0B2M4R8TXKB",
-  "shareUrl": "https://codypaste.app/p/7FQ2K9XW3MBT",
+  "shareUrl": "https://codypaste.link/p/7FQ2K9XW3MBT",
   "role": "editor",
   "language": "typescript",
   "expiresAt": "2026-12-20T09:14:00Z",

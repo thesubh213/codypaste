@@ -25,8 +25,9 @@ import (
 	"github.com/codypaste/cli/internal/fsutil"
 )
 
-// ReleaseBase is where latest.json lives.
-const ReleaseBase = "https://get.codypaste.dev/releases"
+// ReleaseBase is where latest.json lives. GitHub's "latest release" asset
+// redirect makes this URL a stable alias that never needs a custom domain.
+const ReleaseBase = buildinfo.RepoURL + "/releases/latest/download"
 
 // Manifest is latest.json.
 type Manifest struct {

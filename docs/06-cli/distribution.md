@@ -1,6 +1,6 @@
 # CLI Distribution and Supply Chain
 
-**Status:** Draft `v0.1` · 2026-11-20
+**Status:** v1.0.0 (2026-11-30) · Linux + Windows
 **Owners:** CLI, Platform
 **Related:** [spec](./spec.md) · [ADR-0008](../02-decisions/0008-cli-runtime.md) · [security § 10](../03-operations/security.md#10-secure-development) · [costs § 3](../03-operations/costs.md#3-unit-economics)
 **Requirements:** FR-CLI-18..24, NFR-CLI-01..04
@@ -37,17 +37,20 @@ That rules out:
 ## 2. Build matrix
 
 ```bash
-# One command builds every target from a Linux or macOS host.
-make release          # scripts/release.sh, driven by goreleaser
+# One command builds every v1.0 target from a Linux or macOS host.
+make release          # scripts/release.sh
 
 GOOS=linux   GOARCH=amd64
 GOOS=linux   GOARCH=arm64     # ARM servers, Raspberry Pi 4/5, Graviton
-GOOS=linux   GOARCH=arm       # 32-bit ARMv6/7: Pi Zero, older boards
+GOOS=linux   GOARCH=arm       # 32-bit ARMv7: Pi Zero/2, older boards
 GOOS=windows GOARCH=amd64
 GOOS=windows GOARCH=arm64
-GOOS=darwin  GOARCH=amd64
-GOOS=darwin  GOARCH=arm64
 ```
+
+macOS (`darwin/amd64`, `darwin/arm64`) is intentionally deferred until the
+binaries are built and smoke-tested on a Mac; the Go source already compiles for
+it. GitHub Actions builds and publishes the v1.0 targets on every `v*` tag
+(`.github/workflows/release.yml`).
 
 Build flags that matter:
 
@@ -72,15 +75,14 @@ Linux compatibility notes:
 
 ## 3. Artifacts
 
-Per release (`v0.1.0`):
+Per release (`v1.0.0`):
 
 | Artifact | Contents |
 |---|---|
 | `codypaste_<os>_<arch>[.exe]` | The binary, nothing else |
 | `checksums.txt` | SHA-256 of every artifact |
-| `checksums.txt.sig` | Ed25519 signature over the checksums file |
-| `codypaste_<os>_<arch>.tar.gz` / `.zip` | Binary + LICENSE + README (for package managers) |
 | `latest.json` | Version, per-platform URL, sha256, minimum-supported version |
+| `key.pub` + `checksums.txt.sig` | Ed25519 signature over the checksums file (when a signing key is configured) |
 | SBOM (`sbom.spdx.json`) | Dependency inventory |
 
 `checksums.txt` is the trust root; everything else is convenient packaging.
@@ -93,11 +95,12 @@ Documented in-product and on the site, because a user who cannot verify has no r
 
 ```bash
 # 1. Download binary + checksums + signature
-curl -LO https://github.com/codypaste/cli/releases/download/v0.1.0/codypaste_linux_amd64
-curl -LO https://github.com/codypaste/cli/releases/download/v0.1.0/checksums.txt{,.sig}
+curl -LO https://github.com/thesubh213/codypaste/releases/download/v1.0.0/codypaste_linux_amd64
+curl -LO https://github.com/thesubh213/codypaste/releases/download/v1.0.0/checksums.txt{,.sig}
+curl -LO https://github.com/thesubh213/codypaste/releases/download/v1.0.0/key.pub
 
-# 2. Verify the signature (public key published at get.codypaste.dev/key.pub)
-openssl pkeyutl -verify -pubin -inkey key.pub -rawin \
+# 2. Verify the signature (OpenSSL 3 verifies Ed25519 without -rawin)
+openssl pkeyutl -verify -pubin -inkey key.pub \
   -in checksums.txt -sigfile checksums.txt.sig
 
 # 3. Verify the binary against the signed checksums
@@ -126,28 +129,28 @@ Ranked by effort for the user, all free to us:
 | Method | Command | Works where |
 |---|---|---|
 | **Direct download** | link to the single file | Everywhere; the baseline |
-| **Install script** | `curl -fsSL https://get.codypaste.dev \| sh` | Linux/macOS; detects OS+arch, verifies signature, installs to `~/.local/bin` |
-| **PowerShell script** | `irm https://get.codypaste.dev/install.ps1 \| iex` | Windows |
+| **Install script** | `curl -fsSL https://codypaste.link/install.sh \| sh` | Linux/macOS; resolves the latest GitHub release, verifies SHA-256, installs to `~/.local/bin` |
+| **PowerShell script** | `irm https://codypaste.link/install.ps1 \| iex` | Windows; verifies SHA-256, installs to `%LOCALAPPDATA%\CodyPaste\bin` |
 | **GitHub Releases** | manual download | Everywhere; canonical host |
-| **Homebrew** | `brew install codypaste/tap/codypaste` | macOS/Linux (small tap, not core) |
-| **Scoop** | `scoop install codypaste` | Windows |
-| **Winget** | `winget install CodyPaste.CLI` | Windows |
-| **AUR** | `yay -S codypaste-bin` | Arch |
-| **Static tarball** | `tar -xzf` | Air-gapped / scripted |
-| **Docker image** | `docker run --rm -it -v $PWD:/w codypaste/cli` | CI, or where a binary cannot be placed |
-| **npm wrapper** | `npx codypaste-cli` | Node users; downloads the right binary postinstall |
 
 ### 5.1 Install script design
 
-`get.codypaste.dev` should be a **static text file**, not a dynamic endpoint, so it is auditable and cacheable:
+The scripts are static text (auditable, cacheable) and resolve releases through
+the GitHub API, so no custom release server is required:
 
-1. Detect `uname -s`/`uname -m` (and `WSL_DISTRO_NAME`) → pick the artifact.
-2. Download the binary + `checksums.txt` + `.sig` from the latest GitHub release.
-3. Verify the Ed25519 signature **and** the SHA-256 before placing anything.
-4. Install to `~/.local/bin` (or `/usr/local/bin` with `sudo` if writable and requested).
-5. Print the resolved version and the verification result. Never `curl | sudo sh` silently.
+1. Detect `uname -s`/`uname -m` (or `PROCESSOR_ARCHITECTURE` on Windows) → pick
+   `codypaste_<os>_<arch>[.exe]`.
+2. Read `tag_name` from `https://api.github.com/repos/thesubh213/codypaste/releases/latest`
+   (or use `CODYPASTE_VERSION`).
+3. Download the binary and `checksums.txt` from the release assets.
+4. Verify the SHA-256 before placing anything; an Ed25519 signature is checked
+   too when `key.pub` and `checksums.txt.sig` are published.
+5. Install to `~/.local/bin` (Windows: `%LOCALAPPDATA%\CodyPaste\bin`), add the
+   directory to `PATH`, and print the resolved version. Never `curl | sudo sh`
+   silently.
 
-The script must work with `sh` (not bash-only), on BusyBox, and with no `jq` (parse `latest.json` with `sed`/`grep` or just use fixed release URLs).
+The scripts work with POSIX `sh`, BusyBox, and no `jq` (the tag is parsed with
+`sed`). `CODYPASTE_RELEASE_BASE` points them at a mirror.
 
 ### 5.2 npm wrapper (optional, convenient)
 
@@ -165,7 +168,9 @@ Downloads the right binary on install and proxies to it. Costs us nothing, reach
 
 Self-update is a security-sensitive feature; it must be verifiable and refusable.
 
-- `codypaste update` checks `latest.json` (HTTPS, 5 s timeout).
+- `codypaste update` checks `latest.json` from the latest GitHub release
+  (`https://github.com/thesubh213/codypaste/releases/latest/download/latest.json`,
+  HTTPS, 5 s timeout). `CODYPASTE_UPDATE_BASE` points at a mirror.
 - Downloads to a temp file **next to the current executable** (same filesystem, so rename is atomic).
 - Verifies the **Ed25519 signature over `checksums.txt`** and the binary's SHA-256.
 - Refuses to replace a binary whose signature does not verify. **Fails closed.**
@@ -181,23 +186,21 @@ Self-update is a security-sensitive feature; it must be verifiable and refusable
 ```mermaid
 flowchart LR
     T[git tag v*] --> CI[GitHub Actions]
-    CI --> L[Lint + unit + e2e]
-    L --> X[Cross-compile matrix]
-    X --> S[Generate SBOM]
-    S --> SG[Sign checksums.txt with Ed25519]
-    SG --> GH[Publish GitHub Release]
-    GH --> PKG[Update Homebrew tap, Scoop, Winget, AUR]
-    GH --> NPM[Publish npm wrapper]
+    CI --> L[Lint + unit + integration]
+    L --> X[Cross-compile Linux + Windows]
+    X --> S[Generate SBOM + latest.json]
+    S --> SG[Sign checksums.txt when a key is configured]
+    SG --> GH[Publish GitHub Release with assets]
 ```
 
 Gates (must all pass or the release does not publish):
 
-1. Unit + integration tests green on Linux, macOS, Windows runners.
-2. Static-binary assertion: `file codypaste_linux_amd64` reports **statically linked**; `ldd` reports "not a dynamic executable".
-3. Smoke test on **Alpine** and on **Debian slim** containers — proves musl and glibc.
+1. Unit + integration tests green on Linux and Windows runners.
+2. `go vet ./...` clean and `gofmt -l .` empty.
+3. Static-binary assertion: `file codypaste_linux_amd64` reports **statically linked**; `ldd` reports "not a dynamic executable".
 4. `codypaste version` in every artifact matches the tag.
-5. Checksums + signature verify in a fresh container using only published artifacts.
-6. Install script runs end-to-end on a clean Ubuntu and a clean Alpine.
+5. Checksums verify in a fresh container using only published artifacts.
+6. The install script runs end-to-end against the release.
 
 ---
 

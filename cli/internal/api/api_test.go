@@ -54,14 +54,14 @@ func TestParseShareURL(t *testing.T) {
 		raw, pad, token string
 		wantErr         bool
 	}{
-		{"https://codypaste.app/p/7FQ2K9XW3MBT", "7FQ2K9XW3MBT", "", false},
-		{"https://codypaste.app/p/7FQ2K9XW3MBT#tok", "7FQ2K9XW3MBT", "tok", false},
-		{"https://codypaste.app/p/7FQ2K9XW3MBT#lease=abc", "7FQ2K9XW3MBT", "abc", false},
-		{"https://codypaste.app/p/7FQ2K9XW3MBT?token=q", "7FQ2K9XW3MBT", "q", false},
-		{"codypaste.app/p/ABC", "ABC", "", false},
+		{"https://codypaste.link/p/7FQ2K9XW3MBT", "7FQ2K9XW3MBT", "", false},
+		{"https://codypaste.link/p/7FQ2K9XW3MBT#tok", "7FQ2K9XW3MBT", "tok", false},
+		{"https://codypaste.link/p/7FQ2K9XW3MBT#lease=abc", "7FQ2K9XW3MBT", "abc", false},
+		{"https://codypaste.link/p/7FQ2K9XW3MBT?token=q", "7FQ2K9XW3MBT", "q", false},
+		{"codypaste.link/p/ABC", "ABC", "", false},
 		{"ABC123", "ABC123", "", false},
 		{"", "", "", true},
-		{"https://codypaste.app/", "", "", true},
+		{"https://codypaste.link/", "", "", true},
 	}
 	for _, c := range cases {
 		pad, token, err := ParseShareURL(c.raw)

@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
-# Cross-compile the CLI for every documented target, produce checksums, an
-# optional Ed25519 signature, latest.json, and a minimal SPDX SBOM.
+# Cross-compile the CLI, produce checksums, an optional Ed25519 signature,
+# latest.json for `codypaste update`, and a minimal SPDX SBOM.
 #
 # Usage:
 #   ./scripts/release.sh [version]
 #
-# Signing (optional but required for `codypaste update` to trust a release):
+# The version is the git tag (for example v1.0.0). Artifacts are named
+# codypaste_<os>_<arch>[.exe] and uploaded to the GitHub release by CI.
+#
+# Signing (optional; without it `codypaste update --check` works but installing
+# refuses to proceed):
 #   RELEASE_SIGNING_KEY=/path/to/ed25519-private.pem
 #   RELEASE_PUBLIC_KEY=<base64 Ed25519 public key>
+#   RELEASE_BASE=https://github.com/<owner>/<repo>/releases/download
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -16,24 +21,24 @@ VERSION="${1:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}"
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo none)"
 DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 OUT="dist"
-RELEASE_BASE="${RELEASE_BASE:-https://get.codypaste.dev/releases}"
+RELEASE_BASE="${RELEASE_BASE:-https://github.com/thesubh213/codypaste/releases/download}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
+# Linux and Windows are the v1.0 release targets. macOS binaries can be added
+# once they are built and smoke-tested on a Mac.
 TARGETS="
 linux amd64
 linux arm64
 linux arm
 windows amd64
 windows arm64
-darwin amd64
-darwin arm64
 "
 
 LDFLAGS="-s -w -X github.com/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/codypaste/cli/internal/buildinfo.Date=${DATE}"
 
-echo "building ${VERSION} (${COMMIT}) for all targets"
+echo "building ${VERSION} (${COMMIT})"
 for target in $TARGETS; do
   set -- $target
   os="$1"
@@ -41,7 +46,9 @@ for target in $TARGETS; do
   name="codypaste_${os}_${arch}"
   [ "$os" = "windows" ] && name="${name}.exe"
   echo "  ${name}"
-  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOTOOLCHAIN=local \
+  GOARM=""
+  [ "$arch" = "arm" ] && GOARM=7
+  CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$GOARM" GOTOOLCHAIN=local \
     go build -trimpath -buildvcs=true -ldflags "$LDFLAGS" -o "${OUT}/${name}" .
   size=$(wc -c < "${OUT}/${name}")
   if [ "$size" -gt 16777216 ]; then
@@ -62,23 +69,28 @@ done
 
 if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
   echo "signing checksums.txt"
-  openssl pkeyutl -sign -inkey "$RELEASE_SIGNING_KEY" -rawin \
+  # OpenSSL 3 verifies and signs Ed25519 without -rawin.
+  openssl pkeyutl -sign -inkey "$RELEASE_SIGNING_KEY" \
     -in "$OUT/checksums.txt" -out "$OUT/checksums.txt.sig"
+  openssl pkey -in "$RELEASE_SIGNING_KEY" -pubout -out "$OUT/key.pub"
 else
   echo "warning: RELEASE_SIGNING_KEY is unset; no signature produced (update fails closed)" >&2
-  : > "$OUT/checksums.txt.sig"
 fi
 
 echo "latest.json"
 {
   echo "{"
   echo "  \"version\": \"${VERSION}\","
-  echo "  \"minimum_supported\": \"0.1.0\","
+  echo "  \"minimum_supported\": \"1.0.0\","
   if [ -n "${RELEASE_PUBLIC_KEY:-}" ]; then
     echo "  \"publicKey\": \"${RELEASE_PUBLIC_KEY}\","
   fi
   echo "  \"checksumsUrl\": \"${RELEASE_BASE}/${VERSION}/checksums.txt\","
-  echo "  \"signatureUrl\": \"${RELEASE_BASE}/${VERSION}/checksums.txt.sig\","
+  if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
+    echo "  \"signatureUrl\": \"${RELEASE_BASE}/${VERSION}/checksums.txt.sig\","
+  else
+    echo "  \"signatureUrl\": \"\","
+  fi
   echo "  \"platforms\": {"
   first=1
   for target in $TARGETS; do
@@ -101,7 +113,7 @@ echo "SBOM"
   echo '  "spdxVersion": "SPDX-2.3",'
   echo '  "dataLicense": "CC0-1.0",'
   echo '  "name": "codypaste-cli",'
-  printf '  "documentNamespace": "https://codypaste.dev/sbom/%s/%s",\n' "$VERSION" "$COMMIT"
+  printf '  "documentNamespace": "https://codypaste.link/sbom/%s/%s",\n' "$VERSION" "$COMMIT"
   echo '  "packages": ['
   first=1
   go list -m -f '{{if not .Main}}{{.Path}} {{.Version}}{{end}}' all | while read -r path ver; do

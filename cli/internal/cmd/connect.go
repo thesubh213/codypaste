@@ -14,11 +14,15 @@ import (
 	"github.com/codypaste/cli/internal/buildinfo"
 	"github.com/codypaste/cli/internal/client"
 	"github.com/codypaste/cli/internal/config"
+	"github.com/codypaste/cli/internal/discovery"
 	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/codypaste/cli/internal/firewall"
+	"github.com/codypaste/cli/internal/i18n"
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/qr"
 	"github.com/codypaste/cli/internal/relay"
 	"github.com/codypaste/cli/internal/session"
+	"github.com/codypaste/cli/internal/shortid"
 	"github.com/codypaste/cli/internal/store"
 	"github.com/spf13/cobra"
 )
@@ -64,6 +68,9 @@ type bindFlags struct {
 
 	printToken  bool
 	allowPublic bool
+	noDiscover  bool
+	firewall    string
+	portSet     bool
 }
 
 func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
@@ -103,6 +110,8 @@ func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
 	cmd.Flags().BoolVar(&f.open, "open", false, "open the share link in a browser")
 	cmd.Flags().BoolVar(&f.qr, "qr", false, "print a QR code for the join URL")
 	cmd.Flags().BoolVar(&f.allowPublic, "i-know-this-is-public", false, "allow binding a public address (prints a warning)")
+	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
+	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
 }
 
 func addServeFlags(cmd *cobra.Command, f *bindFlags) {
@@ -119,6 +128,8 @@ func addServeFlags(cmd *cobra.Command, f *bindFlags) {
 	cmd.Flags().BoolVar(&f.qr, "qr", false, "print join QR")
 	cmd.Flags().BoolVar(&f.printToken, "print-token", false, "print a one-time peer code for a specific person")
 	cmd.Flags().BoolVar(&f.allowPublic, "i-know-this-is-public", false, "allow binding a public address (prints a warning)")
+	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
+	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
 }
 
 // resolveFile picks the positional path or --file.
@@ -211,6 +222,11 @@ func (f *bindFlags) validate(cmd *cobra.Command) error {
 	default:
 		return exitcode.Usagef("--role must be editor, commenter, or viewer")
 	}
+	if f.firewall != "" {
+		if _, err := firewall.ParseMode(f.firewall); err != nil {
+			return exitcode.Usagef("%v", err)
+		}
+	}
 	return nil
 }
 
@@ -288,6 +304,14 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		out.Warn("peer cap reduced from %d to %d on the %s plan", maxPeers, capPeers, plan.Plan)
 		maxPeers = capPeers
 	}
+	discover := true
+	if cfg.File.Serve.Discover != nil {
+		discover = *cfg.File.Serve.Discover
+	}
+	if f.noDiscover {
+		discover = false
+	}
+	firewallMode := firstNonEmpty(f.firewall, cfg.File.Serve.Firewall, "auto")
 	return session.Config{
 		Out:             out,
 		ConfigDir:       cfg.Dir(),
@@ -307,6 +331,9 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		LeaseHours:      plan.LeaseHours(),
 		SpillDir:        f.spill,
 		Leases:          leases,
+		Discover:        discover,
+		Firewall:        firewallMode,
+		PortFallback:    !f.portSet,
 		ReadOnly:        f.readOnly,
 		NoWrite:         f.noWrite,
 		Debounce:        debounce,
@@ -342,6 +369,7 @@ func newConnectCmd(g *Globals) *cobra.Command {
 			if err := f.validate(cmd); err != nil {
 				return err
 			}
+			f.portSet = cmd.Flags().Changed("port")
 			if _, err := relay.VerifierFromEnv(); err != nil {
 				return exitcode.Usagef("%v", err)
 			}
@@ -371,7 +399,7 @@ func newConnectCmd(g *Globals) *cobra.Command {
 				return exitcode.Usagef("offline sessions cannot join a cloud session")
 			}
 
-			var target, lease, shareToken, cookie, deviceToken, pinValue, docID, shareURL string
+			var target, lease, shareToken, cookie, deviceToken, pinValue, docID, shareURL, shortCode string
 			mode := string(session.Cloud)
 			sid := ""
 			joinExisting := false
@@ -431,7 +459,19 @@ func newConnectCmd(g *Globals) *cobra.Command {
 					return exitcode.Pairingf("device %q has no stored credentials; re-pair with `codypaste device add %s --host %s --code <pin>`", f.device, f.device, d.Host)
 				}
 			case f.join != "":
-				if local, base, secret, joinDoc := classifyJoinTarget(f.join); local {
+				joinArg := f.join
+				if !strings.Contains(joinArg, "://") && shortid.LooksLike(joinArg) {
+					base, rec, ok := shortTarget(g, cfg, joinArg)
+					if !ok {
+						return exitcode.NotFoundf("%s", i18n.T("join.codeNotFound", shortid.Format(shortid.Normalize(joinArg))))
+					}
+					joinArg = base
+					shortCode = rec.ShortID
+					if lang == "" && rec.Language != "" {
+						lang = rec.Language
+					}
+				}
+				if local, base, secret, joinDoc := classifyJoinTarget(joinArg); local {
 					rc, err := client.NewRelayClient(base, g.Timeout)
 					if err != nil {
 						return exitcode.Usagef("%v", err)
@@ -455,9 +495,12 @@ func newConnectCmd(g *Globals) *cobra.Command {
 					mode = string(session.Device)
 					joinExisting = true
 					remoteOffline = info.Mode == "offline" || info.Authority == "host"
+					if shortCode == "" {
+						shortCode = info.ShortID
+					}
 					break
 				}
-				padID, token, err := api.ParseShareURL(f.join)
+				padID, token, err := api.ParseShareURL(joinArg)
 				if err != nil {
 					return err
 				}
@@ -477,7 +520,7 @@ func newConnectCmd(g *Globals) *cobra.Command {
 				docID = pad.FileID
 				cookie = client.CookieHeader()
 				joinExisting = true
-				if u, perr := url.Parse(f.join); perr == nil && u.Scheme != "" {
+				if u, perr := url.Parse(joinArg); perr == nil && u.Scheme != "" {
 					u.Fragment, u.RawQuery = "", ""
 					shareURL = u.String()
 				}
@@ -518,6 +561,9 @@ func newConnectCmd(g *Globals) *cobra.Command {
 			sc := bindConfig(g, f, cfg, path, lang, mode, sid)
 			sc.Store = st
 			sc.Ident = id
+			if shortCode != "" {
+				sc.ShortID = shortCode
+			}
 			sc.TargetURL = target
 			sc.DocID = docID
 			sc.FileID = docID
@@ -757,7 +803,23 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 					sc.Language = info.Docs[0].Language
 				}
 			default:
-				local, base, secret, docID := classifyJoinTarget(args[0])
+				joinArg := args[0]
+				var shortRec discovery.Record
+				if !strings.Contains(joinArg, "://") && shortid.LooksLike(joinArg) {
+					base, rec, ok := shortTarget(g, cfg, joinArg)
+					if !ok {
+						return exitcode.NotFoundf("%s", i18n.T("join.codeNotFound", shortid.Format(shortid.Normalize(joinArg))))
+					}
+					joinArg = base
+					shortRec = rec
+					if sc.ShortID == "" {
+						sc.ShortID = rec.ShortID
+					}
+					if lang == "" && rec.Language != "" {
+						lang = rec.Language
+					}
+				}
+				local, base, secret, docID := classifyJoinTarget(joinArg)
 				if local {
 					rc, err := client.NewRelayClient(base, g.Timeout)
 					if err != nil {
@@ -778,10 +840,13 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 					sc.Lease = secret
 					sc.JoinPIN = pin
 					sc.RemoteOffline = info.Mode == "offline" || info.Authority == "host"
+					if sc.ShortID == "" {
+						sc.ShortID = info.ShortID
+					}
 					if sc.DocID == "" && len(info.Docs) > 0 {
 						sc.DocID = info.Docs[0].ID
 					}
-					if docID != "" {
+					if docID != "" || shortRec.ShortID != "" {
 						sc.Language = firstNonEmpty(lang, sc.Language)
 					}
 					if sc.Lease == "" && sc.JoinPIN == "" {
@@ -790,7 +855,7 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 					break
 				}
 
-				padID, shareToken, err := api.ParseShareURL(args[0])
+				padID, shareToken, err := api.ParseShareURL(joinArg)
 				if err != nil {
 					return err
 				}
@@ -820,7 +885,7 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 				sc.ShareToken = shareToken
 				sc.Password = password
 				sc.Language = firstNonEmpty(lang, pad.Language)
-				if u, perr := url.Parse(args[0]); perr == nil && u.Scheme != "" {
+				if u, perr := url.Parse(joinArg); perr == nil && u.Scheme != "" {
 					u.Fragment, u.RawQuery = "", ""
 					sc.ShareURL = u.String()
 				}
@@ -867,7 +932,7 @@ func classifyJoinTarget(raw string) (local bool, base, secret, docID string) {
 		return false, "", "", ""
 	}
 	host := strings.ToLower(u.Hostname())
-	if strings.HasSuffix(host, "codypaste.app") || strings.HasSuffix(host, "codypaste.dev") {
+	if isCloudHost(host) {
 		return false, "", "", ""
 	}
 	if u.Port() == "" && host != "localhost" && !isPrivateHost(host) {
@@ -886,6 +951,71 @@ func classifyJoinTarget(raw string) (local bool, base, secret, docID string) {
 	docID = u.Query().Get("doc")
 	base = u.Scheme + "://" + u.Host
 	return true, base, secret, docID
+}
+
+// isCloudHost recognizes the project's own hosts. A leading dot is required so
+// "evilcodypaste.link" is not treated as first-party. Legacy .app/.dev links
+// still parse as cloud links so old shared URLs keep working.
+func isCloudHost(host string) bool {
+	for _, domain := range []string{"codypaste.link", "codypaste.app", "codypaste.dev"} {
+		if host == domain || strings.HasSuffix(host, "."+domain) {
+			return true
+		}
+	}
+	return false
+}
+
+// shortTarget resolves a bare short code through the local index first and mDNS
+// second. It verifies /relay-info so a stale index entry does not surface as a
+// confusing network error later.
+func shortTarget(g *Globals, cfg *config.Config, raw string) (string, discovery.Record, bool) {
+	code := shortid.Normalize(raw)
+	if !shortid.Valid(code) {
+		return "", discovery.Record{}, false
+	}
+	if g != nil && !g.JSON && !g.Quiet {
+		g.Output().Info("%s", i18n.T("join.resolving", shortid.Format(code)))
+	}
+	try := func(base string, rec discovery.Record) (string, discovery.Record, bool) {
+		base = strings.TrimSuffix(base, "/")
+		rc, err := client.NewRelayClient(base, 2*time.Second)
+		if err != nil {
+			return "", discovery.Record{}, false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		info, ierr := rc.Info(ctx)
+		cancel()
+		if ierr != nil {
+			return "", discovery.Record{}, false
+		}
+		rec.ShortID = firstNonEmpty(info.ShortID, code)
+		rec.Name = firstNonEmpty(rec.Name, info.Session)
+		rec.URL = base
+		rec.Mode = string(info.Mode)
+		rec.PinRequired = info.PinRequired
+		rec.SessionID = info.SessionID
+		if len(info.Docs) > 0 {
+			rec.File = firstNonEmpty(rec.File, info.Docs[0].Name)
+			rec.Language = firstNonEmpty(rec.Language, info.Docs[0].Language)
+		}
+		return base, rec, true
+	}
+	if cfg != nil {
+		if rec, ok := discovery.NewIndex(cfg.Dir()).Lookup(code); ok && rec.URL != "" {
+			if base, full, ok := try(rec.URL, rec); ok {
+				return base, full, true
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+	defer cancel()
+	if svc, ok := discovery.Resolve(ctx, code, 2*time.Second); ok && svc.URL != "" {
+		return try(svc.URL, discovery.Record{
+			ShortID: svc.ShortID, Name: svc.Name, URL: svc.URL, Mode: svc.Mode,
+			File: svc.File, Language: svc.Language, PinRequired: svc.PinRequired,
+		})
+	}
+	return "", discovery.Record{}, false
 }
 
 func isPrivateHost(host string) bool {
@@ -910,6 +1040,7 @@ a public bind requires --i-know-this-is-public and prints a warning.`,
 			if err := f.validate(cmd); err != nil {
 				return err
 			}
+			f.portSet = cmd.Flags().Changed("port")
 			if f.printToken && (g.JSON || strings.EqualFold(f.format, "json")) {
 				return exitcode.Usagef("pairing tokens are never emitted in --json; run --print-token without --json")
 			}
@@ -985,6 +1116,7 @@ func newRelayCmd(g *Globals) *cobra.Command {
 			if err := f.validate(cmd); err != nil {
 				return err
 			}
+			f.portSet = cmd.Flags().Changed("port")
 			if f.printToken && (g.JSON || strings.EqualFold(f.format, "json")) {
 				return exitcode.Usagef("pairing tokens are never emitted in --json; run --print-token without --json")
 			}

@@ -15,6 +15,7 @@ import (
 
 	"github.com/codypaste/cli/internal/client"
 	"github.com/codypaste/cli/internal/control"
+	"github.com/codypaste/cli/internal/discovery"
 	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/exitcode"
 	"github.com/codypaste/cli/internal/identity"
@@ -244,6 +245,66 @@ func TestConnectAndJoinCommandsAgainstRelay(t *testing.T) {
 	join.SetArgs([]string{srv.URL(), "--pin", "4821", "--once"})
 	if err := join.Execute(); err != nil {
 		t.Fatalf("join display: %v", err)
+	}
+}
+
+// TestShortCodeJoinAndDiscover exercises the whole ease-of-access path: a
+// host's code is written to the local index, `discover` lists it, and `join`
+// resolves the grouped code without ever printing an IP.
+func TestShortCodeJoinAndDiscover(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
+	t.Setenv("CODYPASTE_NO_UPDATE", "1")
+	t.Setenv("CODYPASTE_LANG", "en")
+	relayID, err := identity.LoadOrCreate(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := relay.New(relay.Config{
+		Mode: relay.ModeOffline, SessionID: "SHORTCMD001", HostName: "short-host", ShortID: "T3STC0",
+		Docs:     []relay.DocConfig{{ID: "d1", Name: "s.txt", Language: "text", Initial: "remote\n"}},
+		Bind:     "127.0.0.1",
+		Pin:      "4821",
+		MaxPeers: 4,
+		TTL:      30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetIdentity(relayID)
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	dir := t.TempDir()
+	ix := discovery.NewIndex(dir)
+	if err := ix.Put(discovery.Record{
+		ShortID: "T3STC0", SessionID: "SHORTCMD001", Name: "short-host",
+		URL: srv.URL(), Mode: "offline", File: "s.txt", PinRequired: true,
+		ExpiresAt: time.Now().Add(time.Hour).UTC().Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	g := globalsAt(dir)
+	out, err := captureRoot(t, g, "discover", "--no-mdns", "--json")
+	if err != nil {
+		t.Fatalf("discover: %v", err)
+	}
+	if !strings.Contains(out, `"shortId":"T3STC0"`) || !strings.Contains(out, `"count":1`) {
+		t.Fatalf("discover output = %q", out)
+	}
+
+	g = globalsAt(dir)
+	g.Timeout = 10 * time.Second
+	g.Out = output.New(output.Options{JSON: true, Out: io.Discard, Err: io.Discard})
+	g.JSON = true
+	join := newJoinCmd(g)
+	join.SilenceUsage = true
+	join.SilenceErrors = true
+	join.SetArgs([]string{"T3S-TC0", "--pin", "4821", "--once"})
+	if err := join.Execute(); err != nil {
+		t.Fatalf("join by short code: %v", err)
 	}
 }
 

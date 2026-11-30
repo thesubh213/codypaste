@@ -7,6 +7,8 @@ with another developer's machine. Keep your editor; the binary handles the rest.
 ```bash
 codypaste connect src/server.ts        # bind a file, share a link
 codypaste serve  src/server.ts --lan   # host it for the room
+codypaste discover                     # find nearby rooms and codes
+codypaste join AW4-80M --pin 4821      # join by short code
 codypaste connect --device ayesha --file ./lesson.py
 ```
 
@@ -29,7 +31,7 @@ make build            # -> dist/codypaste
 make test             # unit + integration tests
 make vet              # go vet
 make static           # prove a CGO-free static Linux binary
-make release          # cross-compile all 7 documented targets
+make release          # cross-compile the Linux + Windows release targets
 ```
 
 Build flags that matter and are used by the Makefile/release script:
@@ -40,7 +42,7 @@ CGO_ENABLED=0
 -ldflags "-s -w -X .../buildinfo.Version=… -X ...Commit=… -X ...Date=…"
 ```
 
-Targets: `linux/{amd64,arm64,arm}`, `windows/{amd64,arm64}`, `darwin/{amd64,arm64}`.
+v1.0 release targets: `linux/{amd64,arm64,arm}` and `windows/{amd64,arm64}`.
 Expected size is ~12–16 MB uncompressed.
 
 ## Quick start
@@ -48,10 +50,14 @@ Expected size is ~12–16 MB uncompressed.
 ### Same room, no account, no internet
 
 ```bash
-# Host (prints a URL and a 4-digit PIN)
+# Host (prints a URL, a 6-character code, and a 4-digit PIN)
 codypaste serve lesson.py --offline
 
 # Peer, in another terminal or on another machine
+codypaste discover
+codypaste join AW4-80M --pin 4821 --file ./lesson.py --take-remote
+
+# Or pair once and reuse the device
 codypaste device add ayesha --host 192.168.1.42:7331 --code 4821
 codypaste connect --device ayesha --file ./lesson.py
 ```
@@ -77,11 +83,11 @@ merge incrementally with no duplication.
 ```bash
 codypaste auth login
 codypaste connect src/server.ts            # creates a pad and prints a share link
-codypaste join https://codypaste.app/p/7FQ2K9XW3MBT --file ./server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
 ```
 
 Cloud commands call the API documented in [`docs/01-architecture/api.md`](../docs/01-architecture/api.md).
-They require a reachable API (default `https://api.codypaste.app`, override with
+They require a reachable API (default `https://api.codypaste.link`, override with
 `--api`). Plaintext HTTP is accepted only for loopback with
 `--insecure-localhost`; certificate errors are fatal and there is no
 skip-verify flag.
@@ -92,8 +98,10 @@ skip-verify flag.
 |---|---|---|
 | `connect [file]` | Create/join a session bound to a file | cloud by default, `--lan`/`--offline`/`--device` |
 | `create [file]` | Create a session and print the link | cloud |
-| `join <url\|id>` | Join a cloud session or a LAN relay URL | display-only without `--file` |
+| `join <url\|code\|id>` | Join a cloud session, a LAN relay URL, or a short code | display-only without `--file` |
 | `serve [file]` | Host on the LAN / offline | private binds only by default |
+| `discover` | List nearby sessions (mDNS + local index) | `--json`, `--no-mdns`, `--timeout` |
+| `lang list\|set\|show` | UI language and translations | terminal + browser catalog |
 | `relay` | Run a relay with no file binding | same engine as `serve` |
 | `device add\|pair\|list\|remove\|rename\|ping` | Pairing and device management | PIN or one-time token, key pinning |
 | `status [--watch]` | Sessions, peers, sync state, entitlements | `--json` |
@@ -107,13 +115,13 @@ skip-verify flag.
 | `chat`, `invite`, `members`, `role`, `leave`, `kick` | Collaboration controls | local control endpoint or cloud API |
 | `auth login\|logout\|whoami` | Browser device flow | tokens in keychain or 0600 file |
 | `config get\|set\|unset\|list\|edit` | Configuration | shows the source of every value |
-| `doctor [--net] [--fs path]` | Diagnostics | never prints tokens |
+| `doctor [--net] [--firewall] [--fs path]` | Diagnostics | never prints tokens |
 | `update [--check]` | Self-update | verifies Ed25519 signature, fails closed |
 | `version [--json]` | Build/protocol information | |
 | `publish` | Offline session → cloud | explicit action |
 
 Global flags: `--json`, `--quiet`, `--verbose`, `--no-color`, `--api`,
-`--profile`, `--insecure-localhost`, `--timeout`, `--config`,
+`--profile`, `--insecure-localhost`, `--timeout`, `--config`, `--lang`,
 `--no-update-check`, `--telemetry=on|off`.
 
 ## Terminal UX
@@ -140,6 +148,68 @@ truncates with an ellipsis. A refresh therefore never wraps or leaves duplicate
 lines, and `status --watch` truncates long paths to the terminal width too.
 See [TUI design notes](docs/tui-design-notes.md) for the references and the
 real-PTY verification method.
+
+## Discovery and short codes
+
+Every host generates a 6-character code from Crockford's Base32 alphabet
+(`0-9A-Z` without I, L, O, U) and prints it in the banner, `status`, JSON, and
+the browser page. Codes are normalized (`O→0`, `I/L→1`, dashes/spaces ignored),
+so `AW480M`, `aw4-80m`, and `AW4-80M` all address the same room.
+
+- `codypaste discover` merges **mDNS/DNS-SD** (`_codypaste._tcp.local`) with a
+  local index written under `<config>/discovered/<CODE>.json`. The index keeps
+  discovery working where multicast is blocked.
+- `codypaste join <CODE>` verifies `/relay-info` for the index entry, then falls
+  back to a fresh mDNS browse, then reports a precise error.
+- `codypaste serve --no-discover` keeps a session off both sources; the URL still
+  works.
+- Discovery advertises only the session name, code, file name, language, mode,
+  and PIN-required flag. It never advertises the PIN or file contents.
+
+The mDNS implementation is dependency-free (`internal/discovery`): it speaks
+RFC 6762/6763 wire format, handles compressed names, announces with TTL 120,
+refreshes every 90 s, and sends goodbye packets with TTL 0 on stop.
+
+## Browser join page
+
+`GET /` (and `/j/<code>`) on the relay serves a responsive join page:
+
+- large session code with copy-to-clipboard;
+- live peer count and expiry countdown refreshed from `/relay-info`;
+- file, language, mode, PIN state, and TLS state;
+- a PIN field that verifies against `/join` (same 5/minute lockout) and only
+  then reveals the ready-to-paste command with the PIN filled in;
+- a QR code (`/qr.png`) for phones, and install/join steps;
+- a language selector covering every shipped translation (`?lang=hi`);
+- the exact host firewall command when a peer cannot connect.
+
+The page is rendered with `html/template`, uses no external assets or CDNs, sets
+a strict CSP, and never embeds the PIN or file contents.
+
+## Languages
+
+`internal/i18n` ships English, Spanish, French, German, Hindi, Japanese,
+Portuguese, and Chinese. The terminal and the join page share one catalog, so a
+translation gap falls back to English instead of an empty string.
+
+```bash
+codypaste lang list
+codypaste lang set hi          # persisted in config.toml
+codypaste --lang ja serve lesson.py --offline
+CODYPASTE_LANG=es codypaste discover
+```
+
+## Firewall handling
+
+`serve`/`relay` accept `--firewall auto|on|off` (default `auto`). In `auto` the
+host adds a Private-profile inbound rule for the relay TCP port and UDP 5353
+when it is already privileged, and otherwise prints the exact `New-NetFirewallRule`
+/ `ufw` / `firewall-cmd` command. `doctor --firewall` reports the current state.
+Nothing ever disables a firewall or widens an existing rule.
+
+Windows sometimes reserves the default port (Hyper-V/WSL). The relay detects a
+failed bind and automatically tries the next free port, warning with both
+numbers; `--port` pins one when needed.
 
 ## How the file bridge works
 
@@ -230,12 +300,13 @@ go test ./... -count=1
 GOARCH=amd64 CGO_ENABLED=1 CC=gcc go test -race ./... -count=1
 ```
 
-The suite is 254 tests across the 23 packages; the full race-detector run is
+The suite is 286 test functions across 27 packages; the full race-detector run is
 clean. In-process integration tests cover a live serve session, the multi-file
 watch host, serve/relay auto-stop, device add/pair/ping/rename/remove, the
-browser device-login flow, the signed update check, and the live control-plane
-commands (status, members, chat, snapshot, history, diff, export, restore,
-role, kick, leave).
+browser device-login flow, the signed update check, short-code discovery/join,
+port fallback, the browser join page, firewall policy construction, translations,
+and the live control-plane commands (status, members, chat, snapshot, history,
+diff, export, restore, role, kick, leave).
 
 Coverage highlights:
 
@@ -265,6 +336,13 @@ Coverage highlights:
   token, one-shot and live bidirectional sync, conflict refusal, history,
   restore, export, gating, local run, TLS with CA trust, recursive watch,
   relay TTL, spill recovery, and graceful leave
+- short-code normalization and collision checks, local-index lifecycle, DNS
+  wire round trips including compressed names, `discover` → `join CODE`, and
+  automatic port fallback when the default port is busy
+- every translation catalog keeps the join-page keys, browser strings render in
+  the negotiated language, and the page omits the PIN until `/join` verifies it
+- firewall policy: `off` never shells out, `auto` falls back to printed
+  guidance, and `on` fails when the rule cannot be added
 
 ## Honest limitations
 
@@ -280,14 +358,16 @@ Coverage highlights:
 - **TLS relays use an explicit trust anchor.** Install the generated
   `relay-ca.pem` or set `CODYPASTE_RELAY_CA`; there is deliberately no
   skip-verify switch.
-- **Auto-update needs a signed release feed.** Without a configured public key
-  and `latest.json`, `update --check` fails with exit 4 and an install refuses
-  to proceed. A tampered artifact is always refused.
+- **Auto-update needs a signed release feed.** `latest.json` and checksums are
+  published with every GitHub release, so `update --check` works; installing
+  refuses until an Ed25519 public key and signature are published. A tampered
+  artifact is always refused.
 - **No code signing certificates.** Windows SmartScreen and macOS Gatekeeper
-  warnings are expected for unsigned binaries; signature verification of the
-  release is the trust mechanism.
+  warnings are expected for unsigned binaries; checksums are the trust mechanism
+  today.
 - **Telemetry is opt-out but inert without an endpoint.** Nothing is sent
   unless `CODYPASTE_TELEMETRY_URL` is configured; `--telemetry=off` and
   `CODYPASTE_TELEMETRY=off` always disable it.
-- **No mDNS discovery.** The relay prints its reachable address and a QR; QR
-  joining and explicit `--host` work everywhere.
+- **Discovery needs multicast.** mDNS uses UDP 5353; some guest Wi-Fi and
+  container networks block it. The local index still serves same-machine
+  discovery, and URLs/QRs work everywhere. `--no-discover` disables advertising.

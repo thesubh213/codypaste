@@ -24,7 +24,7 @@ const (
 )
 
 // UpgradeURL is printed with paywall errors.
-const UpgradeURL = "https://codypaste.app/pricing"
+const UpgradeURL = "https://codypaste.link/pricing"
 
 // Error is an error carrying a stable process exit code.
 type Error struct {

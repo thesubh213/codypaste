@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,10 +20,12 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/codypaste/cli/internal/buildinfo"
+	"github.com/codypaste/cli/internal/discovery"
 	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/fsutil"
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/protocol"
+	"github.com/codypaste/cli/internal/shortid"
 	"github.com/codypaste/cli/internal/syncfile"
 )
 
@@ -69,6 +72,15 @@ type Config struct {
 	Leases      *LeaseVerifier
 	Identity    *identity.Identity
 	AllowPublic bool
+	// ShortID is the human-friendly join code. Empty means "generate one".
+	ShortID string
+	// Discover advertises the session over mDNS and in the local index.
+	Discover bool
+	// DiscoveryDir is the config directory for the local index (optional).
+	DiscoveryDir string
+	// PortFallback lets Start try the next free port when the requested one is
+	// reserved (Hyper-V/WSL on Windows) or already in use.
+	PortFallback bool
 }
 
 // Info is the public /relay-info payload.
@@ -80,6 +92,9 @@ type Info struct {
 	Authority   string    `json:"authority"`
 	SessionID   string    `json:"sessionId"`
 	Session     string    `json:"session"`
+	ShortID     string    `json:"shortId"`
+	JoinURL     string    `json:"joinUrl"`
+	ShortURL    string    `json:"shortUrl"`
 	Docs        []DocInfo `json:"docs"`
 	Peers       int       `json:"peers"`
 	MaxPeers    int       `json:"maxPeers"`
@@ -168,22 +183,25 @@ type Server struct {
 	cfg Config
 	inf *identity.Identity
 
-	mu       sync.Mutex
-	http     *http.Server
-	listener net.Listener
-	started  time.Time
-	expires  time.Time
-	urls     []string
-	host     string
-	docs     map[string]*docState
-	peers    map[*peer]struct{}
-	devices  map[string]*deviceToken
-	pairs    map[string]*pairToken
-	limiter  *pinLimiter
-	closed   atomic.Bool
-	done     chan struct{}
-	stopOnce sync.Once
-	tlsInfo  *TLSMaterial
+	mu         sync.Mutex
+	http       *http.Server
+	listener   net.Listener
+	started    time.Time
+	expires    time.Time
+	urls       []string
+	host       string
+	port       int
+	docs       map[string]*docState
+	peers      map[*peer]struct{}
+	devices    map[string]*deviceToken
+	pairs      map[string]*pairToken
+	limiter    *pinLimiter
+	advertiser *discovery.Advertiser
+	index      *discovery.Index
+	closed     atomic.Bool
+	done       chan struct{}
+	stopOnce   sync.Once
+	tlsInfo    *TLSMaterial
 }
 
 type deviceToken struct {
@@ -220,6 +238,14 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.Mode != ModeOnline && cfg.Mode != ModeOffline {
 		return nil, fmt.Errorf("unknown relay mode %q", cfg.Mode)
+	}
+	if cfg.ShortID == "" {
+		cfg.ShortID = shortid.NewCode()
+	} else {
+		cfg.ShortID = shortid.Normalize(cfg.ShortID)
+		if !shortid.Valid(cfg.ShortID) {
+			return nil, fmt.Errorf("invalid short session code %q", cfg.ShortID)
+		}
 	}
 	if len(cfg.Docs) == 0 {
 		return nil, fmt.Errorf("relay needs at least one document")
@@ -323,12 +349,13 @@ func (s *Server) Start() error {
 		return fmt.Errorf("relay identity is not configured")
 	}
 	addr := net.JoinHostPort(s.cfg.Bind, fmt.Sprintf("%d", s.cfg.Port))
-	ln, err := net.Listen("tcp", addr)
+	ln, err := listenTCP(addr, s.cfg.Bind, s.cfg.Port, s.cfg.PortFallback)
 	if err != nil {
-		return fmt.Errorf("cannot listen on %s: %w", addr, err)
+		return fmt.Errorf("cannot listen on %s: %w; the port may be reserved by Hyper-V/WSL or another process — pass --port <n>", addr, err)
 	}
 	s.listener = ln
 	actualPort := ln.Addr().(*net.TCPAddr).Port
+	s.port = actualPort
 	host := s.cfg.Bind
 	if host == "0.0.0.0" {
 		host = "127.0.0.1"
@@ -363,6 +390,9 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/join", s.handleJoin)
 	mux.HandleFunc("/control/", s.handleControlDisabled)
 	mux.HandleFunc("/sync", s.handleSync)
+	mux.HandleFunc("/qr.png", s.handleQR)
+	mux.HandleFunc("/favicon.svg", s.handleFavicon)
+	mux.HandleFunc("/j/", s.handleJoinPage)
 	mux.HandleFunc("/", s.handleIndex)
 	s.http = &http.Server{
 		Handler:           mux,
@@ -371,6 +401,7 @@ func (s *Server) Start() error {
 	go func() {
 		_ = s.http.Serve(ln)
 	}()
+	s.startDiscovery()
 	go func() {
 		timer := time.NewTimer(s.cfg.TTL)
 		defer timer.Stop()
@@ -403,6 +434,12 @@ func (s *Server) Done() <-chan struct{} { return s.done }
 // SessionID returns the session id.
 func (s *Server) SessionID() string { return s.cfg.SessionID }
 
+// ShortID returns the human-friendly join code.
+func (s *Server) ShortID() string { return s.cfg.ShortID }
+
+// Port returns the bound TCP port.
+func (s *Server) Port() int { return s.port }
+
 // ExpiresAt returns the auto-stop deadline.
 func (s *Server) ExpiresAt() time.Time { return s.expires }
 
@@ -418,6 +455,7 @@ func (s *Server) Info() Info {
 		Authority:   "cloud",
 		SessionID:   s.cfg.SessionID,
 		Session:     s.cfg.SessionName,
+		ShortID:     s.cfg.ShortID,
 		Peers:       len(s.peers),
 		MaxPeers:    s.cfg.MaxPeers,
 		PinRequired: s.cfg.Pin != "",
@@ -425,6 +463,12 @@ func (s *Server) Info() Info {
 		StartedAt:   s.started.UTC().Format(time.RFC3339),
 		ExpiresAt:   s.expires.UTC().Format(time.RFC3339),
 		URLs:        append([]string(nil), s.urls...),
+	}
+	if len(s.urls) > 0 {
+		inf.JoinURL = strings.TrimSuffix(s.urls[0], "/") + "/"
+	}
+	if s.cfg.ShortID != "" {
+		inf.ShortURL = buildinfo.PublicBase + "/j/" + s.cfg.ShortID
 	}
 	if s.cfg.Mode == ModeOffline {
 		inf.Authority = "host"
@@ -573,12 +617,39 @@ func (s *Server) Kick(peerID string) error {
 	return nil
 }
 
+// listenTCP binds the requested port, optionally falling back to a nearby one.
+// Windows reserves ranges for Hyper-V/WSL and returns "access denied" for a
+// bind inside them, which looks like a firewall problem to users; scanning a
+// small window makes the default setup work without flags.
+func listenTCP(addr, host string, port int, fallback bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil || !fallback {
+		return ln, err
+	}
+	for candidate := port + 1; candidate <= port+200 && candidate <= 65535; candidate++ {
+		if candidate == 5353 {
+			continue // leave the mDNS port alone even on TCP
+		}
+		next := net.JoinHostPort(host, strconv.Itoa(candidate))
+		if ln, e := net.Listen("tcp", next); e == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
 // Stop shuts the relay down, closing peers and the listener.
 func (s *Server) Stop() error {
 	var err error
 	s.stopOnce.Do(func() {
 		s.closed.Store(true)
 		close(s.done)
+		if s.advertiser != nil {
+			_ = s.advertiser.Close()
+		}
+		if s.index != nil {
+			_ = s.index.Remove(s.cfg.ShortID)
+		}
 		s.mu.Lock()
 		peers := make([]*peer, 0, len(s.peers))
 		for p := range s.peers {
@@ -619,36 +690,6 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(s.Info())
-}
-
-func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	info := s.Info()
-	mode := "CLOUD"
-	if s.cfg.Mode == ModeOffline {
-		mode = "OFFLINE · host authority"
-	}
-	fmt.Fprintf(w, `<!doctype html><html><head><meta charset="utf-8"><title>CodyPaste relay</title>
-<style>body{font:15px/1.5 system-ui,sans-serif;max-width:44rem;margin:3rem auto;padding:0 1rem;color:#111}
-code{background:#f2f2f2;padding:.15rem .35rem;border-radius:4px}pre{background:#f7f7f7;padding:1rem;border-radius:8px;overflow:auto}
-.badge{background:#111;color:#fff;padding:.2rem .5rem;border-radius:99px;font-size:12px}</style></head><body>
-<h1>CodyPaste relay</h1><p><span class="badge">%s</span></p>
-<p>Session <code>%s</code> · %d/%d peers · expires %s</p>
-<p>Join from a terminal with:</p>
-<pre>codypaste connect --device %s --file YOUR_FILE</pre>
-<p>Or pair this relay on another machine:</p>
-<pre>codypaste device add %s --host %s</pre>
-<p>TLS: %v · key <code>%s</code></p>
-<p><a href="/relay-info">/relay-info</a></p>
-</body></html>`, mode, info.SessionID, info.Peers, info.MaxPeers, info.ExpiresAt,
-		info.Session, sanitizeName(info.Fingerprint), s.host, info.TLS, info.Fingerprint)
-}
-
-func sanitizeName(s string) string {
-	s = strings.ReplaceAll(s, "<", "")
-	s = strings.ReplaceAll(s, ">", "")
-	s = strings.ReplaceAll(s, "&", "")
-	return s
 }
 
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {

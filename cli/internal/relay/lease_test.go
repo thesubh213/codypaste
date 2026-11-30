@@ -31,7 +31,7 @@ func leaseFixture(t *testing.T, mutate func(*LeaseClaims)) (*LeaseVerifier, ed25
 	claims := LeaseClaims{
 		V:               1,
 		JTI:             "01J9Z6V7DQ3FK9S0B2M4R8TXKD",
-		ISS:             "https://codypaste.app",
+		ISS:             "https://codypaste.link",
 		KID:             "k1",
 		WorkspaceID:     "01J9Z6V7DQ3FK9S0B2M4R8TXKA",
 		Docs:            []string{"d1", "d2"},

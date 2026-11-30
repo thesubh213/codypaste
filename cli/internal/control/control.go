@@ -34,6 +34,7 @@ type Handler struct {
 type Status struct {
 	SessionID    string          `json:"sessionId"`
 	Session      string          `json:"session"`
+	ShortID      string          `json:"shortId,omitempty"`
 	File         string          `json:"file,omitempty"`
 	Language     string          `json:"language,omitempty"`
 	Mode         string          `json:"mode"`

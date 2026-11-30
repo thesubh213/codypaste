@@ -34,18 +34,20 @@ Full rationale and rejected options: [ADR-0008](../02-decisions/0008-cli-runtime
 ## 2. Install
 
 ```bash
-# Linux / macOS
-curl -fsSL https://get.codypaste.dev | sh
+# Linux
+curl -fsSL https://codypaste.link/install.sh | sh
 # Windows (PowerShell)
-irm https://get.codypaste.dev/install.ps1 | iex
+irm https://codypaste.link/install.ps1 | iex
+# Or download a single binary from the GitHub release
+# https://github.com/thesubh213/codypaste/releases
 ```
 
 | Platform | Artifact |
 |---|---|
 | Windows 10/11 x64 / ARM64 | `codypaste_windows_{amd64,arm64}.exe` |
 | Linux x64 / ARM64 / ARMv7 | `codypaste_linux_{amd64,arm64,arm}` |
-| macOS Intel / Apple Silicon | `codypaste_darwin_{amd64,arm64}` |
 
+macOS binaries are deferred until they are built and smoke-tested on a Mac.
 No runtime, no admin rights, no Docker. Verify downloads before running ([distribution § 4](./distribution.md#4-verifying-a-download)).
 
 ---
@@ -56,11 +58,11 @@ No runtime, no admin rights, no Docker. Verify downloads before running ([distri
 # Bind a file and get a share link (no account needed)
 codypaste connect src/server.ts
 #   ● session 7FQ2K9XW3MBT · typescript
-#   -> https://codypaste.app/p/7FQ2K9XW3MBT
+#   -> https://codypaste.link/p/7FQ2K9XW3MBT
 #   watching src/server.ts ... (editor: vim)
 
 # Join someone's link, bound to your own file
-codypaste join https://codypaste.app/p/7FQ2K9XW3MBT --file ./server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
 
 # Host for the room: LAN relay + file binding in one process
 codypaste serve lesson.py --lan --pin 4821
@@ -123,6 +125,7 @@ flowchart LR
 | `--insecure-localhost` | Allow `http://`/`ws://` for loopback only |
 | `--timeout <dur>` | Per-operation network timeout (default 15 s) |
 | `--config <path>` | Alternate config file |
+| `--lang <code>` | UI language (see `codypaste lang list`) |
 | `--no-update-check` | Skip the version check for this run |
 | `--telemetry=on\|off` | Override `CODYPASTE_TELEMETRY` |
 
@@ -132,8 +135,10 @@ flowchart LR
 |---|---|---|
 | `connect [file]` | Create or join a session bound to a file | Free |
 | `create [file]` | Create a session, print link, don't bind | Free |
-| `join <url\|id>` | Join a session (display mode unless `--file`) | Free |
+| `join <url\|code\|id>` | Join a session (display mode unless `--file`) | Free |
 | `serve [file]` | Host a session on the LAN / offline | Free |
+| `discover` | List nearby sessions via mDNS + the local index | Free |
+| `lang list\|set\|show` | UI language and translations | Free |
 | `device add\|list\|remove\|rename` | Manage paired devices | Free |
 | `status` | Sessions, peers, sync state, entitlements | Free |
 | `open <url\|id>` | Open in the browser | Free |
@@ -208,12 +213,14 @@ codypaste serve [file] [flags]
   --role <editor|viewer> Default role for peers who join
   --max-peers <n>        1–50 (default 25; plan-capped)
   --listen <addr>        Default: RFC1918 interfaces only
-  --port <n>             Default 7331
+  --port <n>             Default 7331; busy/reserved ports fall back automatically
   --tls                  Self-signed TLS; prints fingerprint + CA hint
   --spill <dir>          Opt-in local spill for outages (≤ 1 GB)
   --ttl <dur>            Auto-stop after duration (default 8h, max 8h)
   --qr                   Print join QR
   --print-token          Print a one-time peer code for a specific person
+  --no-discover          Do not advertise over mDNS / the local index
+  --firewall <mode>      auto|on|off (default auto)
 ```
 
 Safety defaults, non-negotiable:
@@ -271,15 +278,23 @@ Offline sessions show `OFFLINE · host authority` in the status line at all time
 ### 5.7 `join`
 
 ```
-codypaste join <url|id> [flags]
+codypaste join <url|code|id> [flags]
 
   --file <path>        Bind to a local file (otherwise display-only)
   --device <name>      Resolve the session through a paired device
+  --pin <digits>       Room PIN for an offline / LAN relay
   --token <share-token>  For link fragments omitted from a copied URL
   --read-only          Viewer binding
   --password <pw>      For password-protected links (prompted if omitted)
   --language <lang>    Override detection
+  --conflict <policy>  ask|local|remote|hold
+  --once               Join, sync once, exit
 ```
+
+A bare `ABC-DEF` argument is a short code: it is normalized (case, dashes,
+`O→0`, `I/L→1`), checked against the local discovery index, verified through
+`/relay-info`, then resolved over mDNS if the index entry is stale. Cloud pad
+IDs longer than 10 characters still take the cloud path.
 
 ### 5.8 `status`
 
@@ -340,12 +355,56 @@ codypaste leave
 codypaste kick <peer>                               # host/owner only
 ```
 
-### 5.13 Utilities
+### 5.13 Discovery, short codes, languages, and the join page
+
+**Short codes.** Every host generates a 6-character Crockford-Base32 code
+(`0-9A-Z` minus I, L, O, U). The code is not a secret: the PIN authorizes.
+It is emitted in the banner, `status`, `--json` (`shortId`, `shortUrl`), the
+relay's `/relay-info`, and the browser page. Codes are normalized on input, so
+`AW480M`, `aw4-80m`, and `AW4-80M` are the same room.
+
+```bash
+codypaste discover [--timeout 5s] [--no-mdns] [--json]
+codypaste join AW4-80M --pin 4821 --file lesson.py --take-remote
+```
+
+`discover` merges two sources:
+
+| Source | Transport | Survives multicast-blocked networks |
+|---|---|---|
+| mDNS/DNS-SD | UDP 5353, `_codypaste._tcp.local` | No |
+| Local index | `<config>/discovered/<CODE>.json` | Yes (same machine) |
+
+The mDNS TXT record carries `code`, `name`, `mode`, `file`, `lang`, `ver`,
+`url`, `tls`, and `pin` (0/1). It never carries the PIN or file contents.
+Announcements use TTL 120 with a 90 s refresh and a TTL-0 goodbye on stop.
+
+**Browser join page.** `GET /` and `/j/<code>` serve a responsive page with:
+the session code and copy button; live peers/expiry from `/relay-info`; file,
+language, mode, PIN, TLS; a PIN form that verifies through `/join` (the same
+5/minute limiter) before revealing the filled-in command; a QR at `/qr.png`;
+install/join steps; a language selector (`?lang=hi`); and the host's firewall
+command. It is rendered with `html/template`, has no external assets, sets CSP,
+and never embeds the PIN.
+
+**Languages.** `--lang`, `CODYPASTE_LANG`, `language` in config, then the ambient
+locale. Shipped: `en, es, fr, de, hi, ja, pt, zh`. Terminal and browser share a
+catalog; missing strings fall back to English. `--json` event/field names stay
+stable English.
+
+**Firewall.** `auto` adds a Private-profile inbound rule for the relay TCP port
+and UDP 5353 when privileged; otherwise prints the exact OS command. `on` fails
+if the rule cannot be added; `off` never touches the firewall. `doctor --firewall`
+reports both rules. A failed bind (including Windows Hyper-V/WSL reserved ranges)
+moves the relay to the next free port unless `--port` was explicit.
+
+### 5.14 Utilities
 
 ```
 codypaste auth login|logout|whoami [--json]
 codypaste config get|set|list|edit|unset
-codypaste doctor [--json] [--net] [--fs <path>]
+codypaste doctor [--json] [--net] [--firewall] [--fs <path>]
+codypaste lang list|set|show
 codypaste update [--check] [--yes]
 codypaste version [--json]
 codypaste open <url|id>
@@ -436,6 +495,7 @@ Backoff 0.5→1→2→4→8→15 s capped, with jitter, indefinitely. Offline ed
 ● session 7FQ2K9XW3MBT · src/server.ts · typescript
   role editor · cloud (p99 42ms) · free
   ✓ synced 14:32:07 · ↑1.2kB ↓340B · 2 peers
+  code AW4-80M · join codypaste join AW4-80M --pin 4821
   ● Ayesha is editing line 42
 ```
 
@@ -466,7 +526,7 @@ Never print file content. `--verbose` prints frame **sizes**, never payloads. `N
 default_profile = "work"
 
 [profiles.work]
-api = "https://api.codypaste.app"
+api = "https://api.codypaste.link"
 editor_hint = "code"
 
 [sync]
@@ -547,7 +607,7 @@ The right-hand column is a commitment, not a marketing line: gating data export 
 
 ### 10.3 UX rules
 
-1. **Fail with the reason and the path forward**, not a wall: `◆ snapshots are a Pro feature · see https://codypaste.app/pricing · this session's 5 free snapshots are full`.
+1. **Fail with the reason and the path forward**, not a wall: `◆ snapshots are a Pro feature · see https://codypaste.link/pricing · this session's 5 free snapshots are full`.
 2. **Exit 9**, never 1, so scripts can distinguish "paywall" from "broken".
 3. **Never silently degrade.** If a gated flag is passed, say so; do not ignore it.
 4. **No nagging.** At most one line per session, no repeat prompts, and `--quiet` suppresses it.
@@ -582,6 +642,8 @@ codypaste status --json | jq .entitlements
 - **PIN rate limiting:** 5 attempts/minute, then lockout. PINs are short-lived and single-session.
 - **`run` is not a sandbox.** It executes with your local permissions — stated plainly in `--help`. Use `--sandbox` when isolation matters.
 - **Telemetry is opt-out** via `CODYPASTE_TELEMETRY=off`, anonymous, aggregate, and never contains file content or tokens.
+- **Discovery metadata is explicit.** mDNS and the local index advertise the session name, short code, file name, language, mode, and PIN-required flag — never the PIN or content. `--no-discover` disables it.
+- **The browser page embeds no secrets.** The PIN is verified server-side through the rate-limited `/join` endpoint and only then filled into the command text in the browser; a strict CSP and `html/template` escaping block injection.
 - **`update` fails closed** on signature mismatch ([distribution § 6](./distribution.md#6-auto-update)).
 
 ---

@@ -29,9 +29,10 @@ func TestClassifyJoinTarget(t *testing.T) {
 		secret string
 		docID  string
 	}{
-		{"https://codypaste.app/p/7FQ2K9XW3MBT", false, "", "", ""},
+		{"https://codypaste.link/p/7FQ2K9XW3MBT", false, "", "", ""},
 		{"7FQ2K9XW3MBT", false, "", "", ""},
 		{"http://192.168.1.42:7331/", true, "http://192.168.1.42:7331", "", ""},
+		{"http://evilcodypaste.link:7331/", true, "http://evilcodypaste.link:7331", "", ""},
 		{"http://127.0.0.1:7331/#lease=abc", true, "http://127.0.0.1:7331", "abc", ""},
 		{"http://10.0.0.5:7331/?doc=d1&token=xyz", true, "http://10.0.0.5:7331", "xyz", "d1"},
 		{"https://example.com/room", false, "", "", ""},

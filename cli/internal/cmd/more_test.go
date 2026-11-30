@@ -295,7 +295,7 @@ func TestCloudCommandsWithFakeAPI(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"padId": "PAD1", "fileId": "FILE1", "shareUrl": "https://codypaste.app/p/PAD1",
+			"padId": "PAD1", "fileId": "FILE1", "shareUrl": "https://codypaste.link/p/PAD1",
 			"role": "editor", "language": "python", "expiresAt": "2026-12-01T00:00:00Z",
 		})
 	})
@@ -304,7 +304,7 @@ func TestCloudCommandsWithFakeAPI(t *testing.T) {
 	})
 	mux.HandleFunc("/v1/workspaces/W1/invites", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"inviteUrl": "https://codypaste.app/join/INV1", "inviteId": "INV1",
+			"inviteUrl": "https://codypaste.link/join/INV1", "inviteId": "INV1",
 		})
 	})
 	mux.HandleFunc("/v1/workspaces/S1/members", func(w http.ResponseWriter, r *http.Request) {
@@ -613,8 +613,8 @@ func TestInvalidFlagValuesRejected(t *testing.T) {
 		{"serve", file, "--offline", "--max-peers", "0"},
 		{"connect", file, "--offline", "--format", "yaml"},
 		{"--telemetry", "maybe", "version"},
-		{"join", "https://codypaste.app/p/ABC", "--conflict", "yaml"},
-		{"join", "https://codypaste.app/p/ABC", "--take-local", "--conflict", "ask"},
+		{"join", "https://codypaste.link/p/ABC", "--conflict", "yaml"},
+		{"join", "https://codypaste.link/p/ABC", "--take-local", "--conflict", "ask"},
 	}
 	for _, args := range cases {
 		g := globalsAt(t.TempDir())

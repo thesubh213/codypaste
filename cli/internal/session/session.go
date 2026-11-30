@@ -20,17 +20,21 @@ import (
 	"time"
 
 	"github.com/codypaste/cli/internal/appopen"
+	"github.com/codypaste/cli/internal/buildinfo"
 	"github.com/codypaste/cli/internal/client"
 	"github.com/codypaste/cli/internal/control"
 	"github.com/codypaste/cli/internal/diff"
 	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/codypaste/cli/internal/firewall"
 	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/codypaste/cli/internal/i18n"
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/protocol"
 	"github.com/codypaste/cli/internal/qr"
 	"github.com/codypaste/cli/internal/relay"
+	"github.com/codypaste/cli/internal/shortid"
 	"github.com/codypaste/cli/internal/store"
 	"github.com/codypaste/cli/internal/syncfile"
 )
@@ -54,6 +58,7 @@ type Config struct {
 
 	Mode      Mode
 	SessionID string
+	ShortID   string
 	File      string
 	FileID    string
 	Language  string
@@ -80,6 +85,13 @@ type Config struct {
 	LeaseHours  int
 	SpillDir    string
 	Leases      *relay.LeaseVerifier
+	// Discover advertises the session over mDNS and the local index.
+	Discover bool
+	// Firewall selects automatic firewall handling: auto|on|off.
+	Firewall string
+	// PortFallback lets a host move to the next free port when the requested
+	// one is reserved or busy.
+	PortFallback bool
 
 	// Remote
 	TargetURL  string
@@ -166,12 +178,13 @@ func (r *Runtime) setRoleName(role string) {
 // Result is the summary returned to the command.
 type Result struct {
 	SessionID   string `json:"sessionId"`
+	ShortID     string `json:"shortId,omitempty"`
+	ShortURL    string `json:"shortUrl,omitempty"`
 	File        string `json:"file,omitempty"`
 	Language    string `json:"language,omitempty"`
 	Mode        string `json:"mode"`
 	Role        string `json:"role"`
 	URL         string `json:"url,omitempty"`
-	ShortURL    string `json:"shortUrl,omitempty"`
 	Pin         string `json:"pin,omitempty"`
 	TLS         bool   `json:"tls,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
@@ -186,6 +199,9 @@ type Result struct {
 func New(cfg Config) (*Runtime, error) {
 	if cfg.SessionID == "" {
 		cfg.SessionID = store.NewID()
+	}
+	if cfg.ShortID == "" {
+		cfg.ShortID = shortid.NewCode()
 	}
 	if cfg.Role == "" {
 		cfg.Role = relay.RoleEditor
@@ -364,8 +380,7 @@ func (r *Runtime) finish(err error) {
 		if out := r.cfg.Out; out != nil {
 			out.ClearStatus()
 			if r.started.Load() {
-				out.Info("%s session %s ended · %s · ↑%s ↓%s",
-					out.Dim("○"), r.cfg.SessionID, humanDuration(time.Since(r.startedAt)),
+				out.Info(i18n.T("banner.ended"), out.Dim("○"), r.cfg.SessionID, humanDuration(time.Since(r.startedAt)),
 					fmtBytes(r.bytesUp.Load()), fmtBytes(r.bytesDown.Load()))
 			}
 		}
@@ -411,6 +426,7 @@ func (r *Runtime) saveMeta() {
 	}
 	sess := store.Session{
 		ID:       r.cfg.SessionID,
+		ShortID:  r.cfg.ShortID,
 		File:     r.cfg.File,
 		FileID:   r.cfg.FileID,
 		Language: r.cfg.Language,
@@ -588,23 +604,27 @@ func (r *Runtime) startRelay() error {
 		}
 	}
 	srv, err := relay.New(relay.Config{
-		Mode:        mode,
-		SessionID:   r.cfg.SessionID,
-		SessionName: r.cfg.Name,
-		HostName:    r.cfg.Name,
-		Docs:        docs,
-		Bind:        r.cfg.Listen,
-		Port:        r.cfg.Port,
-		Pin:         pin,
-		MaxPeers:    r.cfg.MaxPeers,
-		DefaultRole: r.roleName(),
-		TLS:         r.cfg.TLS,
-		SpillDir:    r.cfg.SpillDir,
-		SpillKey:    r.spillKey(docID),
-		Recover:     r.recovering,
-		TTL:         r.cfg.TTL,
-		Leases:      r.cfg.Leases,
-		AllowPublic: r.cfg.AllowPublic,
+		Mode:         mode,
+		SessionID:    r.cfg.SessionID,
+		SessionName:  r.cfg.Name,
+		HostName:     r.cfg.Name,
+		Docs:         docs,
+		Bind:         r.cfg.Listen,
+		Port:         r.cfg.Port,
+		Pin:          pin,
+		MaxPeers:     r.cfg.MaxPeers,
+		DefaultRole:  r.roleName(),
+		TLS:          r.cfg.TLS,
+		SpillDir:     r.cfg.SpillDir,
+		SpillKey:     r.spillKey(docID),
+		Recover:      r.recovering,
+		TTL:          r.cfg.TTL,
+		Leases:       r.cfg.Leases,
+		AllowPublic:  r.cfg.AllowPublic,
+		ShortID:      r.cfg.ShortID,
+		Discover:     r.cfg.Discover,
+		DiscoveryDir: r.cfg.ConfigDir,
+		PortFallback: r.cfg.PortFallback,
 	})
 	if err != nil {
 		return exitcode.Refusedf("%v", err)
@@ -614,6 +634,14 @@ func (r *Runtime) startRelay() error {
 		return exitcode.Networkf("%v", err)
 	}
 	r.relay = srv
+	if srv.Port() != r.cfg.Port && r.cfg.Out != nil {
+		r.cfg.Out.Warn("port %d is unavailable (reserved or in use); serving on %d instead", r.cfg.Port, srv.Port())
+	}
+	if r.cfg.Serve {
+		// Firewall probes can be slow (netsh/ufw); never delay the banner or
+		// the control endpoint for them.
+		go r.allowFirewall(srv.Port())
+	}
 	if r.bridge != nil {
 		// Bridge -> relay is wired by OnLocalUpdate; relay -> bridge by the
 		// client callback below. When serving with no client, the bridge is the
@@ -629,6 +657,54 @@ func randomPin() string {
 	}
 	n := (int(b[0])<<8 | int(b[1])) % 10000
 	return fmt.Sprintf("%04d", n)
+}
+
+// allowFirewall applies the --firewall policy to the relay port and, when the
+// session is discoverable, to mDNS. Failures are advisory: the relay may still
+// be reachable on networks without a local firewall.
+func (r *Runtime) allowFirewall(port int) {
+	mode, err := firewall.ParseMode(r.cfg.Firewall)
+	if err != nil {
+		mode = firewall.Auto
+	}
+	if out := r.cfg.Out; out != nil {
+		if mode == firewall.Off {
+			out.Verbosef("%s", i18n.T("firewall.skipped"))
+		}
+	}
+	if mode == firewall.Off {
+		return
+	}
+	r.reportFirewall(firewall.EnsureTCP(port, mode))
+	if r.cfg.Discover {
+		r.reportFirewall(firewall.EnsureUDP(firewall.MDNSPort, mode))
+	}
+}
+
+func (r *Runtime) reportFirewall(res firewall.Result, err error) {
+	out := r.cfg.Out
+	if out == nil {
+		return
+	}
+	switch {
+	case err != nil:
+		out.Warn("%v", err)
+	case res.Action == "allowed":
+		if res.Proto == firewall.TCP {
+			out.Info("%s", i18n.T("firewall.added", res.Port))
+		} else {
+			out.Verbosef("firewall: allowed inbound UDP %d for discovery", res.Port)
+		}
+	case res.Action == "present":
+		out.Verbosef("%s", i18n.T("firewall.present", res.Port))
+	case res.Action == "manual":
+		out.Info("%s", i18n.T("firewall.needsRoot", res.Port))
+		if res.Command != "" {
+			out.Info("    %s", res.Command)
+		}
+	case res.Action == "unsupported":
+		out.Verbosef("firewall: %s", res.Detail)
+	}
 }
 
 // spillKey names the outage log by the bound file so a restart of the same
@@ -1012,6 +1088,7 @@ func (r *Runtime) startControl() error {
 	if r.cfg.Store != nil {
 		_ = r.cfg.Store.RegisterActive(store.Active{
 			ID:           r.localID,
+			ShortID:      r.cfg.ShortID,
 			PID:          os.Getpid(),
 			ControlURL:   srv.URL(),
 			ControlToken: srv.Token(),
@@ -1029,6 +1106,7 @@ func (r *Runtime) status() control.Status {
 	st := control.Status{
 		SessionID: r.cfg.SessionID,
 		Session:   r.cfg.Name,
+		ShortID:   r.cfg.ShortID,
 		File:      r.cfg.File,
 		Language:  r.cfg.Language,
 		Mode:      string(r.cfg.Mode),
@@ -1036,6 +1114,9 @@ func (r *Runtime) status() control.Status {
 		StartedAt: r.startedAt.UTC().Format(time.RFC3339),
 		UptimeSec: int64(time.Since(r.startedAt).Seconds()),
 		TLS:       r.cfg.TLS,
+	}
+	if r.cfg.ShortID != "" {
+		st.ShortURL = buildinfo.PublicBase + "/j/" + r.cfg.ShortID
 	}
 	if r.cfg.Serve {
 		st.Pin = r.pin
@@ -1088,8 +1169,12 @@ func (r *Runtime) printBanner() {
 	}
 	fields := map[string]any{
 		"sessionId": r.cfg.SessionID,
+		"shortId":   r.cfg.ShortID,
 		"mode":      string(r.cfg.Mode),
 		"role":      r.roleName(),
+	}
+	if r.cfg.ShortID != "" {
+		fields["shortUrl"] = buildinfo.PublicBase + "/j/" + r.cfg.ShortID
 	}
 	if r.cfg.File != "" {
 		fields["file"] = r.cfg.File
@@ -1147,44 +1232,58 @@ func (r *Runtime) printBanner() {
 		return
 	}
 	out.Human("")
-	out.Human("  %s %s  %s", out.Green("●"), out.Bold("CodyPaste"), out.Dim("session "+r.cfg.SessionID))
+	out.Human("  %s %s  %s", out.Green("●"), out.Bold("CodyPaste"), out.Dim(i18n.T("banner.session", r.cfg.SessionID)))
 	kv := func(label, value string) {
 		out.Info("  %s  %s", out.Dim(fmt.Sprintf("%-9s", label)), value)
 	}
+	label := func(key string) string { return i18n.T("banner." + key) }
 	if r.cfg.File != "" {
 		editor := os.Getenv("EDITOR")
 		if editor == "" {
 			editor = "your editor"
 		}
-		kv("file", fmt.Sprintf("%s %s", r.cfg.File, out.Dim("· "+firstNonEmpty(r.cfg.Language, "text"))))
-		kv("editor", out.Dim(editor))
+		kv(label("file"), fmt.Sprintf("%s %s", r.cfg.File, out.Dim("· "+firstNonEmpty(r.cfg.Language, "text"))))
+		kv(label("editor"), out.Dim(editor))
 	}
-	kv("mode", string(r.cfg.Mode))
-	kv("role", r.roleName())
+	kv(label("mode"), string(r.cfg.Mode))
+	kv(label("role"), r.roleName())
 	if url != "" {
-		kv("link", out.Cyan(url))
+		kv(label("link"), out.Cyan(url))
+	}
+	if r.cfg.ShortID != "" {
+		kv(label("code"), out.Bold(shortid.Format(r.cfg.ShortID)))
 	}
 	if r.pin != "" && r.cfg.Serve {
-		kv("pin", out.Bold(r.pin))
+		kv(label("pin"), out.Bold(r.pin))
+	}
+	if r.cfg.Serve && r.cfg.ShortID != "" {
+		joinCmd := "codypaste join " + shortid.Format(r.cfg.ShortID)
+		if r.pin != "" {
+			joinCmd += " --pin " + r.pin
+		}
+		if r.cfg.File != "" {
+			joinCmd += " --file " + filepath.Base(r.cfg.File)
+		}
+		kv(label("join"), out.Cyan(joinCmd))
 	}
 	if r.cfg.Mode == Offline {
-		kv("authority", out.Yellow("▲ OFFLINE · this machine is the only copy"))
+		kv("authority", out.Yellow(i18n.T("banner.authority.offline")))
 	} else if r.cfg.RemoteOffline {
-		kv("authority", out.Yellow("▲ OFFLINE · host authority"))
+		kv("authority", out.Yellow(i18n.T("banner.authority.host")))
 	}
 	if r.cfg.TLS && r.relay != nil {
 		if mat := r.relay.TLS(); mat != nil {
-			kv("tls", out.Dim(mat.Fingerprint))
+			kv(label("tls"), out.Dim(mat.Fingerprint))
 			if caPath != "" {
-				kv("ca", caPath+" (install it, or point CODYPASTE_RELAY_CA at it)")
+				kv(label("ca"), caPath+" (install it, or point CODYPASTE_RELAY_CA at it)")
 			}
 		}
 	}
 	if r.cfg.PrintToken && r.relay != nil {
 		token, expires := r.relay.NewPairToken()
 		pairToken := strings.TrimSuffix(url, "/") + "#" + token
-		out.Info("  %s  %s %s", out.Dim("token    "), out.Bold(pairToken), out.Dim("(expires "+expires.UTC().Format(time.RFC3339)+")"))
-		out.Info("  %s  %s", out.Dim("peer     "), out.Dim("codypaste device pair --token \""+pairToken+"\""))
+		out.Info("  %s  %s %s", out.Dim(fmt.Sprintf("%-9s", label("token"))), out.Bold(pairToken), out.Dim("(expires "+expires.UTC().Format(time.RFC3339)+")"))
+		out.Info("  %s  %s", out.Dim(fmt.Sprintf("%-9s", label("peer"))), out.Dim("codypaste device pair --token \""+pairToken+"\""))
 	}
 	out.Human("")
 }
@@ -1387,6 +1486,7 @@ func (r *Runtime) startWatchLoop() {
 func (r *Runtime) Result() Result {
 	res := Result{
 		SessionID:   r.cfg.SessionID,
+		ShortID:     r.cfg.ShortID,
 		File:        r.cfg.File,
 		Language:    r.cfg.Language,
 		Mode:        string(r.cfg.Mode),
@@ -1396,6 +1496,9 @@ func (r *Runtime) Result() Result {
 		DurationSec: int64(time.Since(r.startedAt).Seconds()),
 		BytesUp:     r.bytesUp.Load(),
 		BytesDown:   r.bytesDown.Load(),
+	}
+	if r.cfg.ShortID != "" {
+		res.ShortURL = buildinfo.PublicBase + "/j/" + r.cfg.ShortID
 	}
 	if r.relay != nil {
 		res.URL = r.relay.URL()

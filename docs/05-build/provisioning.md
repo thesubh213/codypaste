@@ -128,7 +128,7 @@ The authoritative list. Every value here maps to a variable in `.env.example` ([
 | `DEPLOY_SSH_KEY` | You generate | 1 | CI only | No |
 | `REGISTRY_TOKEN` | GitHub (GHCR) | 1 | CI only | No |
 | `CLI_RELEASE_SIGNING_KEY` | You generate (Ed25519) | 2 | CI only (release) | No |
-| `CLI_RELEASE_PUBLIC_KEY` | Derived; published at `get.codypaste.dev/key.pub` | 2 | Reference | **Yes (public)** |
+| `CLI_RELEASE_PUBLIC_KEY` | Derived; published at `get.codypaste.link/key.pub` | 2 | Reference | **Yes (public)** |
 
 > **Rule:** anything with `VITE_` is compiled into the browser bundle. If it is not already public information, it does not get that prefix. Review this table whenever you add a variable.
 
@@ -178,7 +178,7 @@ One free account covers five needs. This is the highest-leverage signup in the p
 2. Authorize GitHub, pick the `codypaste` repo.
 3. Build settings: framework **None**, build command `pnpm --filter web build`, output directory `apps/web/dist`, root `/`.
 4. Add environment variables `VITE_*` ([§ 8](#8-env-example-the-canonical-template)) — these are public by design.
-5. Deploy. Attach the custom domain under **Custom domains** → `codypaste.app`, and let Cloudflare create the DNS record.
+5. Deploy. Attach the custom domain under **Custom domains** → `codypaste.link`, and let Cloudflare create the DNS record.
 
 *Free limits:* unlimited requests and bandwidth, 500 builds/month, 20,000 files per deployment, 25 MiB per file. **That is more than enough forever at this stage.** Do not buy Pro for hosting.
 
@@ -206,7 +206,7 @@ R2_SECRET_ACCESS_KEY=<secret access key>
 **5.1.4 Abuse control (Turnstile)**
 
 1. Dashboard → **Turnstile** (under Security) → **Add widget**.
-2. Widget name `codypaste-web`, hostnames: `codypaste.app`, `*.codypaste.app`, `localhost`. Widget mode **Managed** (lets Cloudflare decide when to challenge — fewer false positives than Always On).
+2. Widget name `codypaste-web`, hostnames: `codypaste.link`, `*.codypaste.link`, `localhost`. Widget mode **Managed** (lets Cloudflare decide when to challenge — fewer false positives than Always On).
 3. **Create**. Copy **Site Key** (public → `VITE_TURNSTILE_SITE_KEY`) and **Secret Key** (server → `TURNSTILE_SECRET_KEY`).
 
 *Cost:* $0, no MAU limit. Use it only on anonymous pad creation and signup, not on every request.
@@ -215,7 +215,7 @@ R2_SECRET_ACCESS_KEY=<secret access key>
 
 1. Dashboard → **Zero Trust** → **Networks** → **Tunnels** → **Create a tunnel** → **Cloudflared** connector.
 2. Name `codypaste-prod`. Copy the tunnel token.
-3. Add a **Public hostname**: `api.codypaste.app` → service `http://localhost:3000`; `sync.codypaste.app` → same service (WebSockets pass through).
+3. Add a **Public hostname**: `api.codypaste.link` → service `http://localhost:3000`; `sync.codypaste.link` → same service (WebSockets pass through).
 4. Install `cloudflared` on the VM as a systemd service with that token.
 
 This replaces an ALB, a public IP, and a firewall rule. *Cost:* $0. The VM's only inbound need is outbound tunnel traffic.
@@ -292,8 +292,8 @@ The console was renamed. In 2026 the OAuth work happens under **Google Auth Plat
 5. **Contact information** → agree to the policy → **Create**.
 6. **Google Auth Platform** → **Clients** → **Create client**.
 7. Application type **Web application**, name `codypaste-web`.
-8. **Authorized JavaScript origins:** `https://codypaste.app`, `https://staging.codypaste.app`, `http://localhost:5173`.
-9. **Authorized redirect URIs:** `https://codypaste.app/v1/auth/oauth/google/callback`, same for staging and `http://localhost:3000/v1/auth/oauth/google/callback`. **These must match exactly**, including `/v1` and the path.
+8. **Authorized JavaScript origins:** `https://codypaste.link`, `https://staging.codypaste.link`, `http://localhost:5173`.
+9. **Authorized redirect URIs:** `https://codypaste.link/v1/auth/oauth/google/callback`, same for staging and `http://localhost:3000/v1/auth/oauth/google/callback`. **These must match exactly**, including `/v1` and the path.
 10. **Create** → copy **Client ID** and **Client secret**.
 
 Scopes used by the app: `openid`, `email`, `profile`. Nothing else — no Drive, no Gmail.
@@ -309,8 +309,8 @@ Scopes used by the app: `openid`, `email`, `profile`. Nothing else — no Drive,
 Distinct from the GitHub App in §5.5. This one is only for "Sign in with GitHub".
 
 1. GitHub → **Settings** → **Developer settings** → **OAuth Apps** → **New OAuth App**.
-2. Application name `CodyPaste`, homepage `https://codypaste.app`.
-3. **Authorization callback URL:** `https://codypaste.app/v1/auth/oauth/github/callback`. GitHub allows one URL per app — create a second OAuth App for staging/local, or use a localhost callback for development.
+2. Application name `CodyPaste`, homepage `https://codypaste.link`.
+3. **Authorization callback URL:** `https://codypaste.link/v1/auth/oauth/github/callback`. GitHub allows one URL per app — create a second OAuth App for staging/local, or use a localhost callback for development.
 4. **Register application** → copy **Client ID** → **Generate a new client secret** → copy it (shown once).
 
 Scopes: `read:user`, `user:email`. Never request `repo` for login.
@@ -324,8 +324,8 @@ Scopes: `read:user`, `user:email`. Never request `repo` for login.
 Only for Phase 3 private-repo import. **Skip until then** — public import needs no app at all (unauthenticated REST, rate-limited).
 
 1. GitHub → **Settings** → **Developer settings** → **GitHub Apps** → **New GitHub App**.
-2. Name `CodyPaste Importer`, homepage `https://codypaste.app`.
-3. **Webhook:** URL `https://api.codypaste.app/v1/git/webhook`, secret = a random 32-byte string (`openssl rand -hex 32`). Subscribe only to `installation` and `installation_repositories`.
+2. Name `CodyPaste Importer`, homepage `https://codypaste.link`.
+3. **Webhook:** URL `https://api.codypaste.link/v1/git/webhook`, secret = a random 32-byte string (`openssl rand -hex 32`). Subscribe only to `installation` and `installation_repositories`.
 4. **Repository permissions:** **Contents: Read-only** (required for clone/import), **Metadata: Read-only** (mandatory, implied). Nothing else — no Actions, no Workflows, no Secrets.
 5. **Where can this GitHub App be installed?** Any account (needed for customers) or only this account (private beta).
 6. **Create GitHub App** → note **App ID** and **Client ID** → **Generate a private key** → a `.pem` downloads once.
@@ -342,16 +342,16 @@ Store the `.pem` in a secret manager, not the repo. Put the newlines in an env v
 Free tier is **3,000 emails/month but 100/day** — enough for beta, and the daily cap is the one that bites during a launch spike.
 
 1. `resend.com` → **Sign up**.
-2. **Domains** → **Add domain** → `codypaste.app` (or `mail.codypaste.app` for isolation).
+2. **Domains** → **Add domain** → `codypaste.link` (or `mail.codypaste.link` for isolation).
 3. Resend shows DNS records. At Cloudflare DNS add exactly:
    - **MX** record (for the region Resend shows)
    - **TXT SPF** record (`v=spf1 include:amazonses.com ~all` or as shown — **merge with an existing SPF, never add a second one**)
    - **TXT DKIM** record (`resend._domainkey`)
-   - Optional but recommended: **DMARC** `_dmarc` TXT (`v=DMARC1; p=none; rua=mailto:dmarc@codypaste.app`)
+   - Optional but recommended: **DMARC** `_dmarc` TXT (`v=DMARC1; p=none; rua=mailto:dmarc@codypaste.link`)
 4. Wait for **Verified** (minutes to 48 h).
-5. **API Keys** → **Create API Key** → permission **Sending access**, domain `codypaste.app` → copy the key (shown once).
+5. **API Keys** → **Create API Key** → permission **Sending access**, domain `codypaste.link` → copy the key (shown once).
 
-*Values:* `RESEND_API_KEY`, `EMAIL_FROM=CodyPaste <no-reply@codypaste.app>`, `EMAIL_REPLY_TO=support@codypaste.app`.
+*Values:* `RESEND_API_KEY`, `EMAIL_FROM=CodyPaste <no-reply@codypaste.link>`, `EMAIL_REPLY_TO=support@codypaste.link`.
 
 **Before the domain is verified**, Resend only delivers to the address you signed up with. That is enough to develop against.
 
@@ -410,7 +410,7 @@ Setup:
 
 1. Create the server with **Ubuntu 24.04**, an SSH key (no password login), and a firewall allowing only SSH from your IP. No HTTP/HTTPS — Cloudflare Tunnel handles ingress.
 2. Cloud-init: install Docker, `cloudflared`, `ufw`, `unattended-upgrades`, create a `deploy` user.
-3. Point the tunnel at it (§5.1.5). Verify `https://api.codypaste.app/healthz` over HTTPS.
+3. Point the tunnel at it (§5.1.5). Verify `https://api.codypaste.link/healthz` over HTTPS.
 
 *Cost:* $6–24/mo. **Do not** add a load balancer, NAT gateway, or managed K8s at this stage ([ADR-0006](../02-decisions/0006-deployment-topology.md)).
 
@@ -424,7 +424,7 @@ Test mode is free and unlimited. **Do not enable live mode until A1 is validated
 2. **Developers** → **API keys** → copy **Publishable key** (`pk_test_…`) and **Secret key** (`sk_test_…`).
 3. Better: **Create restricted key** with write access to Checkout, Billing, Customers, Subscriptions only → use that as `STRIPE_SECRET_KEY`.
 4. **Product catalog** → create **Pro** (monthly + yearly) and **Team** (per seat) → copy each **Price ID** (`price_…`).
-5. **Developers** → **Webhooks** → **Add endpoint** → `https://api.codypaste.app/v1/billing/webhook` → events: `checkout.session.completed`, `customer.subscription.created|updated|deleted`, `invoice.paid`, `invoice.payment_failed` → copy the **Signing secret** (`whsec_…`).
+5. **Developers** → **Webhooks** → **Add endpoint** → `https://api.codypaste.link/v1/billing/webhook` → events: `checkout.session.completed`, `customer.subscription.created|updated|deleted`, `invoice.paid`, `invoice.payment_failed` → copy the **Signing secret** (`whsec_…`).
 6. Install the Stripe CLI and run `stripe listen --forward-to localhost:3000/v1/billing/webhook` for local webhook testing.
 
 *Cost:* $0 fixed + 2.9% + $0.30 per successful charge. **Never** store card data.
@@ -469,7 +469,7 @@ openssl pkey -pubin -in lease-signing-k1.pub.pem -outform DER | base64 -w0   # -
 ssh-keygen -t ed25519 -C 'codypaste-ci' -f deploy_key -N ''
 
 # 4. CLI release signing key: signs checksums.txt for every release
-#    Public half is published at https://get.codypaste.dev/key.pub
+#    Public half is published at https://get.codypaste.link/key.pub
 openssl genpkey -algorithm ED25519 -out cli-release-signing.pem
 openssl pkey -in cli-release-signing.pem -pubout -out key.pub
 ```
@@ -607,8 +607,8 @@ Run through this before calling Phase 1 complete. Each check fails loudly.
 | 6 | Turnstile validates | Submit the signup form | Token verified server-side; forged token rejected |
 | 7 | Errors arrive | `throw new Error('probe')` | Visible in Sentry within 30 s, source-mapped |
 | 8 | Metrics arrive | Hit `/healthz` 100× | `cody_http_requests_total` visible in Grafana |
-| 9 | Tunnel serves WS | Connect to `wss://sync.codypaste.app/sync` | Upgrade succeeds; no origin IP exposed |
-| 10 | Static app on CDN | `curl -I https://codypaste.app` | `cf-cache-status`, immutable asset headers |
+| 9 | Tunnel serves WS | Connect to `wss://sync.codypaste.link/sync` | Upgrade succeeds; no origin IP exposed |
+| 10 | Static app on CDN | `curl -I https://codypaste.link` | `cf-cache-status`, immutable asset headers |
 | 11 | Lease signing | Sign and verify a test lease | Relay accepts; tampered lease rejected |
 | 12 | Backups | Restore a dump into a scratch DB | Data intact; duration recorded |
 

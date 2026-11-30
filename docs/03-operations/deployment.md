@@ -12,9 +12,9 @@ How CodyPaste is built, shipped, backed up, and recovered. This is an operator d
 | Environment | Purpose | Data | URL | Deploy |
 |---|---|---|---|---|
 | **local** | Development | Seeded fixtures, ephemeral | `localhost:5173` / `:3000` | `docker compose up` |
-| **preview** | Per-PR | Ephemeral DB or branch | `pr-<n>.preview.codypaste.dev` | CI on PR |
-| **staging** | Pre-production, prod-like | Anonymized snapshot of prod, refreshed weekly | `staging.codypaste.app` | CI on merge to `main` |
-| **production** | Real users | Real | `codypaste.app` | Tag + manual approval |
+| **preview** | Per-PR | Ephemeral DB or branch | `pr-<n>.preview.codypaste.link` | CI on PR |
+| **staging** | Pre-production, prod-like | Anonymized snapshot of prod, refreshed weekly | `staging.codypaste.link` | CI on merge to `main` |
+| **production** | Real users | Real | `codypaste.link` | Tag + manual approval |
 
 Rules: production data never leaves production except as an anonymized, access-controlled snapshot for staging. Preview environments are destroyed on PR close.
 

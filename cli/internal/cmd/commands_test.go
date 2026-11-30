@@ -96,7 +96,7 @@ func TestConfigSetGetUnsetAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "api.codypaste.app") {
+	if !strings.Contains(out, "api.codypaste.link") {
 		t.Fatalf("default api not restored: %q", out)
 	}
 	g5 := globalsAt(dir)
