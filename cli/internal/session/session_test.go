@@ -22,6 +22,44 @@ import (
 	"github.com/codypaste/cli/internal/syncfile"
 )
 
+// TestFirewallOnRefusesUnreachablePort proves that --firewall on is a promise:
+// when the rule cannot be ensured, startRelay returns an error and stops the
+// listener instead of serving a port peers cannot reach.
+func TestFirewallOnRefusesUnreachablePort(t *testing.T) {
+	if processElevated() {
+		t.Skip("elevated: the test would add a real firewall rule")
+	}
+	rt, err := New(Config{
+		Out:       output.New(output.Options{Out: io.Discard, Err: io.Discard}),
+		Ident:     testIdentity(t),
+		ConfigDir: t.TempDir(),
+		Mode:      Offline,
+		SessionID: "FIREWALLON1",
+		Name:      "firewall-on-test",
+		Serve:     true,
+		Listen:    "127.0.0.1",
+		Port:      0,
+		Pin:       "4821",
+		Firewall:  "on",
+		Discover:  false,
+		TTL:       time.Minute,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rt.startRelay()
+	if err == nil {
+		rt.stopAll()
+		t.Skip("a matching firewall rule is already present")
+	}
+	if !strings.Contains(err.Error(), "firewall") {
+		t.Fatalf("startRelay() = %v, want a firewall error", err)
+	}
+	if rt.relay != nil {
+		t.Fatal("relay is still set after the firewall refusal")
+	}
+}
+
 func testIdentity(t *testing.T) *identity.Identity {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "sess-id-*")

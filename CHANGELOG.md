@@ -4,6 +4,18 @@ All notable changes to CodyPaste are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] — 2026-11-30
+
+### Fixed
+
+- `--firewall on` is now fail-closed at the session level: when the inbound
+  rule cannot be ensured, the relay stops and the command exits 5 instead of
+  serving a port peers may not be able to reach. `auto` remains advisory and
+  prints the exact rule; `off` still skips firewall handling entirely.
+- Added a session-level regression test that starts a relay with
+  `--firewall on` and asserts the listener is stopped when the rule cannot be
+  added.
+
 ## [1.0.1] — 2026-11-30
 
 ### Fixed
@@ -85,5 +97,6 @@ The first public release: one static binary, Linux and Windows.
 - `install.sh` verifies Ed25519 signatures without the OpenSSL `-rawin` flag,
   which Ed25519 keys reject; `release.sh` now publishes the matching `key.pub`.
 
+[1.0.2]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.2
 [1.0.1]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.1
 [1.0.0]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.0

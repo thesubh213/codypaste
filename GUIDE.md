@@ -171,7 +171,8 @@ You will see a banner like:
   free port, warns, and prints the correct URL.
 - `--no-discover` keeps the session off mDNS and out of `discover`.
 - `--firewall auto|on|off` controls automatic firewall rules (`auto` adds the
-  rule when it has the privilege and prints the exact command otherwise).
+  rule when it has the privilege and prints the exact command otherwise; `on`
+  refuses to start when the rule cannot be ensured; `off` skips).
 - `--max-peers 10` limits the room (1–50, default 25; plan-capped).
 - `--ttl 2h` auto-stops the session (default 8h, max 8h).
 - `--role viewer` makes joiner read-only by default; `editor` is the default.
