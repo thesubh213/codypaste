@@ -45,8 +45,12 @@ func TestJoinPageContent(t *testing.T) {
 	if strings.Contains(body, "--pin 4821") || strings.Contains(body, `value="4821"`) {
 		t.Error("join page embeds the room PIN")
 	}
-	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") {
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") ||
+		!strings.Contains(csp, "img-src 'self' data:") {
 		t.Errorf("CSP = %q", csp)
+	}
+	if !strings.Contains(body, `src="/qr.png?v=`) {
+		t.Error("join page does not load the same-origin QR image")
 	}
 	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
 		t.Error("missing nosniff header")

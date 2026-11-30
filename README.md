@@ -5,7 +5,7 @@
 > **Start here:** [GUIDE.md](./GUIDE.md) — build the CLI, run a room over your LAN,
 > pair devices, enable TLS, recover after a crash, use history, and troubleshoot.
 
-> **Status:** CLI **v1.0.3** · 2026-11-30 · source in [`cli/`](./cli/README.md), releases on
+> **Status:** CLI **v1.0.4** · 2026-11-30 · source in [`cli/`](./cli/README.md), releases on
 > [GitHub](https://github.com/thesubh213/codypaste/releases).
 > This repository contains the documentation set, the environment template [`.env.example`](./.env.example),
 > the source [`research-report.md`](./research-report.md), and the Go CLI (one static binary:
