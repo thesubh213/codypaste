@@ -64,7 +64,7 @@ download "$url" "$tmpdir/$name"
 
 # Verify the SHA-256 published with the release. A mismatch is fatal.
 if download "$BASE/$tag/checksums.txt" "$tmpdir/checksums.txt" 2>/dev/null; then
-  expected=$(grep "  ${name}$" "$tmpdir/checksums.txt" | awk '{print $1}' | head -n 1)
+  expected=$(awk -v n="$name" '$2==n || $2=="*"n {print $1; exit}' "$tmpdir/checksums.txt")
   if [ -n "$expected" ]; then
     if command -v sha256sum >/dev/null 2>&1; then
       actual=$(sha256sum "$tmpdir/$name" | awk '{print $1}')
