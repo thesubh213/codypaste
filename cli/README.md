@@ -51,11 +51,11 @@ Expected size is ~12–16 MB uncompressed.
 
 ```bash
 # Host (prints a URL, a 6-character code, and a 4-digit PIN)
-codypaste serve lesson.py --offline
+codypaste serve lesson.py --offline --name "Physics 101"
 
 # Peer, in another terminal or on another machine
 codypaste discover
-codypaste join AW4-80M --pin 4821 --file ./lesson.py --take-remote
+codypaste join AW4-80M --pin 4821 --file ./lesson.py --take-remote --name Ayesha
 
 # Or pair once and reuse the device
 codypaste device add ayesha --host 192.168.1.42:7331 --code 4821
@@ -163,6 +163,8 @@ so `AW480M`, `aw4-80m`, and `AW4-80M` all address the same room.
   back to a fresh mDNS browse, then reports a precise error.
 - `codypaste serve --no-discover` keeps a session off both sources; the URL still
   works.
+- `--name "Physics 101"` sets the room/participant name used by the banner,
+  `discover`, peer lists, and the browser page instead of the machine hostname.
 - Discovery advertises only the session name, code, file name, language, mode,
   and PIN-required flag. It never advertises the PIN or file contents.
 

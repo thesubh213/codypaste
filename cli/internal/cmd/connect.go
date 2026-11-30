@@ -71,6 +71,7 @@ type bindFlags struct {
 	noDiscover  bool
 	firewall    string
 	portSet     bool
+	name        string
 }
 
 func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
@@ -112,6 +113,7 @@ func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
 	cmd.Flags().BoolVar(&f.allowPublic, "i-know-this-is-public", false, "allow binding a public address (prints a warning)")
 	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
 	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
+	cmd.Flags().StringVar(&f.name, "name", "", "display name for this participant (default: hostname)")
 }
 
 func addServeFlags(cmd *cobra.Command, f *bindFlags) {
@@ -130,6 +132,7 @@ func addServeFlags(cmd *cobra.Command, f *bindFlags) {
 	cmd.Flags().BoolVar(&f.allowPublic, "i-know-this-is-public", false, "allow binding a public address (prints a warning)")
 	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
 	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
+	cmd.Flags().StringVar(&f.name, "name", "", "session and host name shown to peers (default: hostname)")
 }
 
 // resolveFile picks the positional path or --file.
@@ -324,6 +327,7 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		File:            path,
 		Language:        lang,
 		Role:            role,
+		Name:            f.name,
 		Serve:           serve,
 		Listen:          listen,
 		Port:            port,
@@ -686,7 +690,7 @@ func newCreateCmd(g *Globals) *cobra.Command {
 }
 
 func newJoinCmd(g *Globals) *cobra.Command {
-	var file, device, token, language, password, pin, conflict string
+	var file, device, token, language, password, pin, conflict, name string
 	var readOnly, noWrite, takeLocal, takeRemote, once bool
 	cmd := &cobra.Command{
 		Use:   "join <url|id>",
@@ -743,6 +747,7 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 				ConfigDir:   cfg.Dir(),
 				File:        path,
 				Language:    lang,
+				Name:        name,
 				ReadOnly:    readOnly,
 				NoWrite:     noWrite || path == "",
 				Debounce:    time.Duration(cfg.File.Sync.DebounceMS) * time.Millisecond,
@@ -917,6 +922,7 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 	cmd.Flags().StringVar(&device, "device", "", "resolve the session through a paired device")
 	cmd.Flags().StringVar(&token, "token", "", "share token for link fragments omitted from a copied URL")
 	cmd.Flags().StringVar(&pin, "pin", "", "room PIN for a LAN relay")
+	cmd.Flags().StringVar(&name, "name", "", "display name shown to peers (default: hostname)")
 	cmd.Flags().BoolVar(&readOnly, "read-only", false, "viewer binding")
 	cmd.Flags().StringVar(&password, "password", "", "for password-protected links (prompted if omitted)")
 	cmd.Flags().StringVar(&language, "language", "", "override detection")

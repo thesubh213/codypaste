@@ -170,6 +170,8 @@ You will see a banner like:
   reserved by Windows (Hyper-V/WSL)**, the host automatically moves to the next
   free port, warns, and prints the correct URL.
 - `--no-discover` keeps the session off mDNS and out of `discover`.
+- `--name "Physics 101"` sets the room/participant name shown in the banner,
+  `discover`, the browser page, and peer lists (default: hostname).
 - `--firewall auto|on|off` controls automatic firewall rules (`auto` adds the
   rule when it has the privilege and prints the exact command otherwise; `on`
   refuses to start when the rule cannot be ensured; `off` skips).
