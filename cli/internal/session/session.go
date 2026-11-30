@@ -643,9 +643,19 @@ func (r *Runtime) startRelay() error {
 		r.cfg.Out.Warn("port %d is unavailable (reserved or in use); serving on %d instead", r.cfg.Port, srv.Port())
 	}
 	if r.cfg.Serve {
-		// Firewall probes can be slow (netsh/ufw); never delay the banner or
-		// the control endpoint for them.
-		go r.allowFirewall(srv.Port())
+		mode, _ := firewall.ParseMode(r.cfg.Firewall)
+		if mode == firewall.On {
+			// "on" is a promise: if the rule cannot be ensured, do not serve
+			// a port peers cannot reach.
+			if err := r.allowFirewall(srv.Port()); err != nil {
+				_ = srv.Stop()
+				r.relay = nil
+				return err
+			}
+		} else {
+			// Auto probes can be slow (netsh/ufw); never delay the banner.
+			go func() { _ = r.allowFirewall(srv.Port()) }()
+		}
 	}
 	if r.bridge != nil {
 		// Bridge -> relay is wired by OnLocalUpdate; relay -> bridge by the
@@ -665,9 +675,9 @@ func randomPin() string {
 }
 
 // allowFirewall applies the --firewall policy to the relay port and, when the
-// session is discoverable, to mDNS. Failures are advisory: the relay may still
-// be reachable on networks without a local firewall.
-func (r *Runtime) allowFirewall(port int) {
+// session is discoverable, to mDNS. In auto mode failures are advisory; in on
+// mode they are returned so the caller can refuse to serve an unreachable port.
+func (r *Runtime) allowFirewall(port int) error {
 	mode, err := firewall.ParseMode(r.cfg.Firewall)
 	if err != nil {
 		mode = firewall.Auto
@@ -678,12 +688,21 @@ func (r *Runtime) allowFirewall(port int) {
 		}
 	}
 	if mode == firewall.Off {
-		return
+		return nil
 	}
-	r.reportFirewall(firewall.EnsureTCP(port, mode))
+	tcpRes, tcpErr := firewall.EnsureTCP(port, mode)
+	r.reportFirewall(tcpRes, tcpErr)
+	if tcpErr != nil && mode == firewall.On {
+		return exitcode.Refusedf("firewall: %v", tcpErr)
+	}
 	if r.cfg.Discover {
-		r.reportFirewall(firewall.EnsureUDP(firewall.MDNSPort, mode))
+		udpRes, udpErr := firewall.EnsureUDP(firewall.MDNSPort, mode)
+		r.reportFirewall(udpRes, udpErr)
+		if udpErr != nil && mode == firewall.On {
+			return exitcode.Refusedf("firewall: %v", udpErr)
+		}
 	}
+	return nil
 }
 
 func (r *Runtime) reportFirewall(res firewall.Result, err error) {

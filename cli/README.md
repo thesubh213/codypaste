@@ -206,8 +206,10 @@ CODYPASTE_LANG=es codypaste discover
 `serve`/`relay` accept `--firewall auto|on|off` (default `auto`). In `auto` the
 host adds a Private-profile inbound rule for the relay TCP port and UDP 5353
 when it is already privileged, and otherwise prints the exact `New-NetFirewallRule`
-/ `ufw` / `firewall-cmd` command. `doctor --firewall` reports the current state.
-Nothing ever disables a firewall or widens an existing rule.
+/ `ufw` / `firewall-cmd` command. `on` refuses to start if the rule cannot be
+ensured (exit 5) instead of serving a port peers may not reach; `off` skips
+handling entirely. `doctor --firewall` reports the current state. Nothing ever
+disables a firewall or widens an existing rule.
 
 Windows sometimes reserves the default port (Hyper-V/WSL). The relay detects a
 failed bind and automatically tries the next free port, warning with both
@@ -302,7 +304,7 @@ go test ./... -count=1
 GOARCH=amd64 CGO_ENABLED=1 CC=gcc go test -race ./... -count=1
 ```
 
-The suite is 291 test functions across 27 packages; the full race-detector run is
+The suite is 292 test functions across 27 packages; the full race-detector run is
 clean. In-process integration tests cover a live serve session, the multi-file
 watch host, serve/relay auto-stop, device add/pair/ping/rename/remove, the
 browser device-login flow, the signed update check, short-code discovery/join,
