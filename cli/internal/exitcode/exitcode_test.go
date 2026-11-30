@@ -33,6 +33,19 @@ func TestStableCodes(t *testing.T) {
 	}
 }
 
+func TestUpgradeURLUsesCanonicalDomain(t *testing.T) {
+	if UpgradeURL != "https://codypaste.link/pricing" {
+		t.Fatalf("UpgradeURL = %q", UpgradeURL)
+	}
+	if err := ValidateUpgradeURL(UpgradeURL); err != nil {
+		t.Fatalf("ValidateUpgradeURL: %v", err)
+	}
+	ce := Premiumf("gated")
+	if ce.UpgradeURL != "https://codypaste.link/pricing" {
+		t.Fatalf("premium upgrade URL = %q", ce.UpgradeURL)
+	}
+}
+
 func TestCodeOf(t *testing.T) {
 	if CodeOf(nil) != OK {
 		t.Fatal("nil must be OK")

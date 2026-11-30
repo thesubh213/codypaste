@@ -16,6 +16,32 @@ func writeConfig(t *testing.T, content string) string {
 	return path
 }
 
+func TestCanonicalDomainDefaults(t *testing.T) {
+	if DefaultAPI != "https://api.codypaste.link" {
+		t.Fatalf("DefaultAPI = %q", DefaultAPI)
+	}
+	if DefaultAppURL != "https://codypaste.link" {
+		t.Fatalf("DefaultAppURL = %q", DefaultAppURL)
+	}
+	t.Setenv("CODYPASTE_API", "")
+	t.Setenv("CODYPASTE_APP_URL", "")
+	t.Setenv("CODYPASTE_PROFILE", "")
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"), Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.API != "https://api.codypaste.link" {
+		t.Fatalf("resolved api = %q", cfg.API)
+	}
+	if cfg.AppURL != "https://codypaste.link" {
+		t.Fatalf("resolved app_url = %q", cfg.AppURL)
+	}
+	values, ok := cfg.GetKey("app_url")
+	if !ok || values != "https://codypaste.link" {
+		t.Fatalf("config get app_url = %v (%v)", values, ok)
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"), Overrides{})
 	if err != nil {
