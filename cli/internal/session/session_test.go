@@ -15,6 +15,7 @@ import (
 	"github.com/codypaste/cli/internal/client"
 	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/codypaste/cli/internal/firewall"
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/protocol"
@@ -57,6 +58,22 @@ func TestFirewallOnRefusesUnreachablePort(t *testing.T) {
 	}
 	if rt.relay != nil {
 		t.Fatal("relay is still set after the firewall refusal")
+	}
+}
+
+func TestFirewallGuidanceMentionsProtocol(t *testing.T) {
+	var buf bytes.Buffer
+	rt := &Runtime{cfg: Config{Out: output.New(output.Options{Out: &buf, Err: &buf})}}
+	rt.reportFirewall(firewall.Result{
+		Port: 5353, Proto: firewall.UDP, Action: "manual",
+		Command: "netsh advfirewall firewall add rule protocol=UDP localport=5353",
+	}, nil)
+	got := buf.String()
+	if !strings.Contains(got, "UDP 5353") {
+		t.Fatalf("UDP guidance does not name UDP: %q", got)
+	}
+	if strings.Contains(got, "TCP 5353") {
+		t.Fatalf("UDP guidance incorrectly says TCP: %q", got)
 	}
 }
 

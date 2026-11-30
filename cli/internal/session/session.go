@@ -720,9 +720,9 @@ func (r *Runtime) reportFirewall(res firewall.Result, err error) {
 			out.Verbosef("firewall: allowed inbound UDP %d for discovery", res.Port)
 		}
 	case res.Action == "present":
-		out.Verbosef("%s", i18n.T("firewall.present", res.Port))
+		out.Verbosef("%s", i18n.T("firewall.present", res.Proto, res.Port))
 	case res.Action == "manual":
-		out.Info("%s", i18n.T("firewall.needsRoot", res.Port))
+		out.Info("%s", i18n.T("firewall.needsRoot", res.Proto, res.Port))
 		if res.Command != "" {
 			out.Info("    %s", res.Command)
 		}

@@ -93,7 +93,7 @@ func (s *Server) renderJoinPage(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy",
-		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	if err := joinTemplate.Execute(w, data); err != nil {
 		// Headers are already sent; nothing useful can replace the response.
 		return
@@ -299,14 +299,14 @@ h2{font-size:17px;letter-spacing:-.01em;margin:0 0 12px}
 .btn.primary{background:linear-gradient(135deg,var(--accent),#4f7ef0);border-color:transparent;color:#fff;box-shadow:0 10px 26px rgba(70,110,255,.32)}
 .btn.ok{border-color:var(--accent2);color:var(--accent2)}
 .btn[disabled]{opacity:.6;cursor:progress}
-.grid{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;margin:16px 0}
+.grid{display:grid;grid-template-columns:1.6fr 1fr;gap:16px;margin:16px 0;align-items:start}
 @media (max-width:780px){.grid{grid-template-columns:1fr}}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:20px}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));gap:18px}
 .stats .value{font-weight:600;overflow-wrap:anywhere}
 .stats .sub{color:var(--muted);font-size:12px;margin-top:2px}
 .qr-panel{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center}
-.qr-panel img{width:100%;max-width:188px;border-radius:12px;background:#fff;padding:10px}
+.qr-panel img{width:100%;max-width:188px;height:auto;aspect-ratio:1;border-radius:12px;background:#fff;padding:10px}
 .qr-panel img[src=""]{display:none}
 .command-panel{margin:16px 0}
 .pin-row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
