@@ -4,6 +4,14 @@ All notable changes to CodyPaste are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] — 2026-11-30
+
+### Added
+
+- `--name` on `serve`, `relay`, `connect`, and `join` sets the room/participant
+  name used by the banner, `discover`, peer lists, and the browser join page.
+  It avoids publishing the machine hostname and makes the join page friendlier.
+
 ## [1.0.2] — 2026-11-30
 
 ### Fixed
@@ -97,6 +105,7 @@ The first public release: one static binary, Linux and Windows.
 - `install.sh` verifies Ed25519 signatures without the OpenSSL `-rawin` flag,
   which Ed25519 keys reject; `release.sh` now publishes the matching `key.pub`.
 
+[1.0.3]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.3
 [1.0.2]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.2
 [1.0.1]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.1
 [1.0.0]: https://github.com/thesubh213/codypaste/releases/tag/v1.0.0

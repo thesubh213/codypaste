@@ -220,7 +220,8 @@ codypaste serve [file] [flags]
   --qr                   Print join QR
   --print-token          Print a one-time peer code for a specific person
   --no-discover          Do not advertise over mDNS / the local index
-  --firewall <mode>      auto|on|off (default auto)
+  --firewall <mode>      auto|on|off (default auto; on fails closed)
+  --name <text>          Room/host display name (default: hostname)
 ```
 
 Safety defaults, non-negotiable:
@@ -283,6 +284,7 @@ codypaste join <url|code|id> [flags]
   --file <path>        Bind to a local file (otherwise display-only)
   --device <name>      Resolve the session through a paired device
   --pin <digits>       Room PIN for an offline / LAN relay
+  --name <text>        Display name shown to peers (default: hostname)
   --token <share-token>  For link fragments omitted from a copied URL
   --read-only          Viewer binding
   --password <pw>      For password-protected links (prompted if omitted)
