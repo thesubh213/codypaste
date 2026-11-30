@@ -188,6 +188,14 @@ refreshes every 90 s, and sends goodbye packets with TTL 0 on stop.
 The page is rendered with `html/template`, uses no external assets or CDNs, sets
 a strict CSP, and never embeds the PIN or file contents.
 
+![Browser join page captured from the real v1.0.4 binary](docs/join-page-preview.png)
+
+![Hindi browser join page captured from the real v1.0.4 binary](docs/join-page-hi-preview.png)
+
+Both images are headless-Edge screenshots of the relay served by the real
+binary, not mockups: session code, live stats, working QR, PIN gate, install
+steps, firewall note, and the translated page.
+
 ## Languages
 
 `internal/i18n` ships English, Spanish, French, German, Hindi, Japanese,
