@@ -44,10 +44,14 @@ for target in $TARGETS; do
   os="$1"
   arch="$2"
   name="codypaste_${os}_${arch}"
-  [ "$os" = "windows" ] && name="${name}.exe"
+  if [ "$os" = "windows" ]; then
+    name="${name}.exe"
+  fi
   echo "  ${name}"
   GOARM=""
-  [ "$arch" = "arm" ] && GOARM=7
+  if [ "$arch" = "arm" ]; then
+    GOARM=7
+  fi
   CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" GOARM="$GOARM" GOTOOLCHAIN=local \
     go build -trimpath -buildvcs=true -ldflags "$LDFLAGS" -o "${OUT}/${name}" .
   size=$(wc -c < "${OUT}/${name}")
@@ -96,7 +100,9 @@ echo "latest.json"
   for target in $TARGETS; do
     set -- $target
     os="$1"; arch="$2"; name="codypaste_${os}_${arch}"
-    [ "$os" = "windows" ] && name="${name}.exe"
+    if [ "$os" = "windows" ]; then
+      name="${name}.exe"
+    fi
     sha=$(grep "  ${name}$" "$OUT/checksums.txt" | awk '{print $1}')
     [ $first -eq 1 ] || echo ","
     first=0

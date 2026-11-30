@@ -35,7 +35,7 @@ jobs:
         run: go test ./... -count=1
 
       - name: build artifacts
-        run: ./scripts/release.sh "$TAG"
+        run: bash ./scripts/release.sh "$TAG"
 
       - name: publish release
         working-directory: .
