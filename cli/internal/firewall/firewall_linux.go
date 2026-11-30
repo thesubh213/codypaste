@@ -22,6 +22,9 @@ func ensureProto(port int, proto string, mode Mode) (Result, error) {
 		result.Action = "unsupported"
 		result.Detail = status.Detail
 		result.Command = GuidanceFor(upper, port)
+		if mode == On {
+			return result, fmt.Errorf("no supported firewall manager found (ufw/firewalld); add the rule manually:\n  %s", result.Command)
+		}
 		return result, nil
 	}
 	if !isElevated() {
@@ -63,6 +66,9 @@ func ensureProto(port int, proto string, mode Mode) (Result, error) {
 	result.Action = "manual"
 	result.Command = GuidanceFor(upper, port)
 	result.Detail = "no active ufw or firewalld found"
+	if mode == On {
+		return result, fmt.Errorf("no active ufw or firewalld; add the rule manually:\n  %s", result.Command)
+	}
 	return result, nil
 }
 
