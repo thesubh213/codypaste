@@ -27,22 +27,16 @@ rm -rf "$OUT"
 mkdir -p "$OUT"
 
 # Linux and Windows are the v1.0 release targets. macOS binaries can be added
-# once they are built and smoke-tested on a Mac.
-TARGETS="
-linux amd64
-linux arm64
-linux arm
-windows amd64
-windows arm64
-"
+# once they are built and smoke-tested on a Mac. Each entry is os/arch, so the
+# loop stays one word per target under POSIX sh.
+TARGETS="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64"
 
 LDFLAGS="-s -w -X github.com/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/codypaste/cli/internal/buildinfo.Date=${DATE}"
 
 echo "building ${VERSION} (${COMMIT})"
 for target in $TARGETS; do
-  set -- $target
-  os="$1"
-  arch="$2"
+  os="${target%%/*}"
+  arch="${target##*/}"
   name="codypaste_${os}_${arch}"
   if [ "$os" = "windows" ]; then
     name="${name}.exe"
@@ -66,9 +60,10 @@ echo "checksums"
 
 echo "static-link assertion (linux)"
 for target in $TARGETS; do
-  set -- $target
-  [ "$1" = "linux" ] || continue
-  go run scripts/checkstatic.go "$OUT/codypaste_linux_$2"
+  os="${target%%/*}"
+  arch="${target##*/}"
+  [ "$os" = "linux" ] || continue
+  go run scripts/checkstatic.go "$OUT/codypaste_linux_$arch"
 done
 
 if [ -n "${RELEASE_SIGNING_KEY:-}" ]; then
@@ -98,12 +93,17 @@ echo "latest.json"
   echo "  \"platforms\": {"
   first=1
   for target in $TARGETS; do
-    set -- $target
-    os="$1"; arch="$2"; name="codypaste_${os}_${arch}"
+    os="${target%%/*}"
+    arch="${target##*/}"
+    name="codypaste_${os}_${arch}"
     if [ "$os" = "windows" ]; then
       name="${name}.exe"
     fi
-    sha=$(grep "  ${name}$" "$OUT/checksums.txt" | awk '{print $1}')
+    sha=$(awk -v n="$name" '$2==n || $2=="*"n {print $1; exit}' "$OUT/checksums.txt")
+    if [ -z "$sha" ]; then
+      echo "ERROR: checksums.txt has no entry for ${name}" >&2
+      exit 1
+    fi
     [ $first -eq 1 ] || echo ","
     first=0
     printf '    "%s_%s": { "url": "%s/%s/%s", "sha256": "%s" }' "$os" "$arch" "$RELEASE_BASE" "$VERSION" "$name" "$sha"
