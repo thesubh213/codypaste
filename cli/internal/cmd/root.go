@@ -250,6 +250,8 @@ Keep your editor. The binary handles the rest.`,
 		newJoinCmd(g),
 		newServeCmd(g),
 		newRelayCmd(g),
+		newInspectCmd(g),
+		newConvertCmd(g),
 		newDeviceCmd(g),
 		newStatusCmd(g),
 		newOpenCmd(g),
@@ -267,6 +269,7 @@ Keep your editor. The binary handles the rest.`,
 		newChatCmd(g),
 		newInviteCmd(g),
 		newMembersCmd(g),
+		newHostCmd(g),
 		newRoleCmd(g),
 		newLeaveCmd(g),
 		newKickCmd(g),
@@ -412,15 +415,26 @@ func expandPath(p string) string {
 	return p
 }
 
-// detectLanguage maps an extension to the shared language name.
+// detectLanguage maps a file name or extension to the shared language name.
 func detectLanguage(path string) string {
+	base := strings.ToLower(filepath.Base(path))
+	switch base {
+	case "dockerfile", "containerfile":
+		return "dockerfile"
+	case "makefile", "gnumakefile":
+		return "makefile"
+	case "cmakelists.txt":
+		return "cmake"
+	case ".gitignore", ".dockerignore", ".editorconfig":
+		return "text"
+	}
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
-	case ".ts", ".tsx":
+	case ".ts", ".tsx", ".mts", ".cts":
 		return "typescript"
 	case ".js", ".jsx", ".mjs", ".cjs":
 		return "javascript"
-	case ".py":
+	case ".py", ".pyi":
 		return "python"
 	case ".go":
 		return "go"
@@ -430,7 +444,7 @@ func detectLanguage(path string) string {
 		return "java"
 	case ".c", ".h":
 		return "c"
-	case ".cpp", ".cc", ".hpp", ".cxx":
+	case ".cpp", ".cc", ".hpp", ".cxx", ".hh":
 		return "cpp"
 	case ".cs":
 		return "csharp"
@@ -440,12 +454,16 @@ func detectLanguage(path string) string {
 		return "php"
 	case ".swift":
 		return "swift"
-	case ".kt":
+	case ".kt", ".kts":
 		return "kotlin"
 	case ".scala":
 		return "scala"
-	case ".sh", ".bash", ".zsh":
+	case ".sh", ".bash", ".zsh", ".fish":
 		return "shell"
+	case ".ps1", ".psm1":
+		return "powershell"
+	case ".bat", ".cmd":
+		return "batch"
 	case ".sql":
 		return "sql"
 	case ".html", ".htm":
@@ -454,7 +472,7 @@ func detectLanguage(path string) string {
 		return "css"
 	case ".scss":
 		return "scss"
-	case ".json":
+	case ".json", ".jsonc":
 		return "json"
 	case ".yaml", ".yml":
 		return "yaml"
@@ -462,21 +480,71 @@ func detectLanguage(path string) string {
 		return "toml"
 	case ".xml":
 		return "xml"
-	case ".md", ".markdown":
+	case ".md", ".markdown", ".mdx":
 		return "markdown"
-	case ".txt", "":
+	case ".lua":
+		return "lua"
+	case ".r":
+		return "r"
+	case ".dart":
+		return "dart"
+	case ".ex", ".exs":
+		return "elixir"
+	case ".hs":
+		return "haskell"
+	case ".clj", ".cljs", ".cljc":
+		return "clojure"
+	case ".vim":
+		return "vim"
+	case ".proto":
+		return "protobuf"
+	case ".graphql", ".gql":
+		return "graphql"
+	case ".vue":
+		return "vue"
+	case ".svelte":
+		return "svelte"
+	case ".astro":
+		return "astro"
+	case ".zig":
+		return "zig"
+	case ".asm", ".s":
+		return "assembly"
+	case ".tex":
+		return "latex"
+	case ".ini", ".cfg", ".conf", ".env", ".properties":
+		return "ini"
+	case ".csv":
+		return "csv"
+	case ".gradle", ".groovy":
+		return "groovy"
+	case ".pl", ".pm":
+		return "perl"
+	case ".erl", ".hrl":
+		return "erlang"
+	case ".fs", ".fsx":
+		return "fsharp"
+	case ".nix":
+		return "nix"
+	case ".tf", ".hcl":
+		return "hcl"
+	case ".txt", ".log", "":
 		return "text"
 	default:
 		return "text"
 	}
 }
 
-// supportedLanguage reports whether the language is in the v1 set.
+// supportedLanguage reports whether the language is in the shared set.
 func supportedLanguage(lang string) bool {
 	switch lang {
 	case "typescript", "javascript", "python", "go", "rust", "java", "c", "cpp",
-		"csharp", "ruby", "php", "swift", "kotlin", "scala", "shell", "sql",
-		"html", "css", "scss", "json", "yaml", "toml", "xml", "markdown", "text":
+		"csharp", "ruby", "php", "swift", "kotlin", "scala", "shell", "powershell",
+		"batch", "sql", "html", "css", "scss", "json", "yaml", "toml", "xml",
+		"markdown", "lua", "r", "dart", "elixir", "haskell", "clojure", "vim",
+		"protobuf", "graphql", "vue", "svelte", "astro", "zig", "assembly",
+		"latex", "ini", "csv", "groovy", "perl", "erlang", "fsharp", "nix", "hcl",
+		"dockerfile", "makefile", "cmake", "text":
 		return true
 	}
 	return false
@@ -498,12 +566,30 @@ func normalizeLanguage(lang string) (string, error) {
 		l = "rust"
 	case "c++":
 		l = "cpp"
-	case "sh", "bash", "zsh":
+	case "sh", "bash", "zsh", "fish":
 		l = "shell"
-	case "md":
+	case "ps1", "pwsh":
+		l = "powershell"
+	case "bat", "cmd":
+		l = "batch"
+	case "md", "mdx":
 		l = "markdown"
 	case "yml":
 		l = "yaml"
+	case "c#", "cs":
+		l = "csharp"
+	case "f#", "fs":
+		l = "fsharp"
+	case "docker", "containerfile":
+		l = "dockerfile"
+	case "make", "gnumake":
+		l = "makefile"
+	case "tex":
+		l = "latex"
+	case "asm":
+		l = "assembly"
+	case "protobuf", "proto":
+		l = "protobuf"
 	}
 	if l == "" {
 		return "text", nil
