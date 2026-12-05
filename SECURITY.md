@@ -42,6 +42,7 @@ lockout), discovery only probes private, loopback, or `.local` hosts and
 rejects the cloud-metadata address, and the join page ships a strict CSP with
 no third-party assets and never embeds the PIN in HTML.
 
-The full threat model, authz model, and LAN security design are in
-[docs/03-operations/security.md](./docs/03-operations/security.md) and
-[docs/01-architecture/lan-mode.md](./docs/01-architecture/lan-mode.md).
+The LAN trust model and security design are in
+[docs/01-architecture/lan-mode.md](./docs/01-architecture/lan-mode.md). The
+CLI's transport, pairing, and file-handling guarantees are in
+[cli/README.md](./cli/README.md).

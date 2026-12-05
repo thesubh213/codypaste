@@ -870,6 +870,5 @@ codypaste version --json
 For the full design and protocol details, see
 [`cli/README.md`](./cli/README.md), [`docs/06-cli/spec.md`](./docs/06-cli/spec.md),
 and [`docs/06-cli/distribution.md`](./docs/06-cli/distribution.md). For the LAN
-architecture and threat model, see
-[`docs/01-architecture/lan-mode.md`](./docs/01-architecture/lan-mode.md) and
-[`docs/03-operations/security.md`](./docs/03-operations/security.md).
+architecture and trust model, see
+[`docs/01-architecture/lan-mode.md`](./docs/01-architecture/lan-mode.md).

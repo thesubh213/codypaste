@@ -2,8 +2,7 @@
 
 **Status:** v1.0.0 (2026-11-30) · Linux + Windows
 **Owners:** CLI, Platform
-**Related:** [spec](./spec.md) · [ADR-0008](../02-decisions/0008-cli-runtime.md) · [security § 10](../03-operations/security.md#10-secure-development) · [costs § 3](../03-operations/costs.md#3-unit-economics)
-**Requirements:** FR-CLI-18..24, NFR-CLI-01..04
+**Related:** [spec](./spec.md) · [LAN mode](../01-architecture/lan-mode.md)
 
 The CLI must be **free, a single file, and work on any Linux distribution without a package manager**. That constraint drives the whole build and release design.
 
@@ -209,7 +208,7 @@ Gates (must all pass or the release does not publish):
 - **SemVer** for the CLI. The wire protocol carries its own `contractVersion` ([lan-mode § 4.1](../01-architecture/lan-mode.md#41-lease-claims-normative)); the CLI reports `protocol` in `version`.
 - The CLI supports the **current and previous minor** API version. On mismatch: exit **8** with an upgrade hint, never a silent partial sync.
 - `latest.json` includes `minimum_supported`; the CLI warns when it is below it, and `connect` refuses if the protocol cannot be negotiated.
-- Deprecations get ≥ 90 days, matching the API policy ([api § 1](../01-architecture/api.md#1-conventions)).
+- Deprecations get ≥ 90 days.
 
 ---
 

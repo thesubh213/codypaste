@@ -2,8 +2,7 @@
 
 **Status:** Draft `v0.2` · 2026-11-20
 **Owners:** CLI, Realtime
-**Related:** [distribution](./distribution.md) · [ADR-0008](../02-decisions/0008-cli-runtime.md) · [ADR-0009](../02-decisions/0009-device-pairing.md) · [entitlements](../00-product/entitlements.md) · [realtime](../01-architecture/realtime.md) · [lan-mode](../01-architecture/lan-mode.md)
-**Requirements:** FR-CLI-01..48, FR-DEV-01..14, FR-GATE-01..12, NFR-PERF-11..14
+**Related:** [distribution](./distribution.md) · [LAN mode](../01-architecture/lan-mode.md)
 
 A single static binary that binds a **local file** to a **live collaborative session**, hosts sessions for people in the same room, and pairs directly with another developer's machine. Keep your own editor; the binary handles the rest.
 
@@ -17,7 +16,7 @@ codypaste connect --device ayesha-laptop     # pair with a teammate's machine
 
 ## 1. Why a binary, and why not Node
 
-The backend is Node/TypeScript ([ADR-0003](../02-decisions/0003-backend-runtime.md)). The CLI is a different deliverable with different constraints: "free, one file, no package manager, works on any Linux distribution."
+The CLI is a different deliverable with different constraints: "free, one file, no package manager, works on any Linux distribution."
 
 | Constraint | Node SEA / `pkg` | **Go static binary** |
 |---|---|---|
@@ -27,7 +26,7 @@ The backend is Node/TypeScript ([ADR-0003](../02-decisions/0003-backend-runtime.
 | Linux portability | glibc-sensitive | **Static: glibc, musl, Alpine, any distro** |
 | Cross-compile | Awkward | `GOOS/GOARCH`, one command |
 
-Full rationale and rejected options: [ADR-0008](../02-decisions/0008-cli-runtime.md). The CLI shares no code with the server — only the wire protocol and the public API.
+The CLI shares no code with the server — only the wire protocol and the public API.
 
 ---
 
@@ -81,7 +80,7 @@ codypaste status
 
 ## 4. Collaboration topologies
 
-Four ways two machines can meet. The **protocol is identical** in all four; only the peer changes ([realtime § 3.2](../01-architecture/realtime.md#32-transport-profiles)).
+Four ways two machines can meet. The **protocol is identical** in all four; only the peer changes.
 
 | Mode | Command | Path | Needs internet | Authority |
 |---|---|---|---|---|
@@ -106,7 +105,7 @@ flowchart LR
     end
 ```
 
-**Hard rule (unchanged):** there is no browser P2P for document content and no relay-to-relay mesh ([ADR-0007](../02-decisions/0007-lan-mode-transport.md)). "Device mode" means *one machine runs the relay*, not "browsers talk directly".
+**Hard rule (unchanged):** there is no browser P2P for document content and no relay-to-relay mesh. "Device mode" means *one machine runs the relay*, not "browsers talk directly".
 
 ---
 
@@ -272,7 +271,7 @@ This is the honest trade-off, stated in-product:
 | Max content sensitivity | Any | "Trusted room" only |
 | Publish later | n/a | `codypaste publish` when online |
 
-It does **not** violate [FR-LAN-06](../00-product/requirements.md#21-lan-mode-and-local-collaboration-fr-lan) ("never more access than the cloud role") because there is no cloud object whose role could be exceeded — the host owns the new session outright. Publishing later creates the cloud object under the host's account ([ADR-0009](../02-decisions/0009-device-pairing.md)).
+It does **not** grant more access than a cloud role could: there is no cloud object whose role could be exceeded — the host owns the new session outright. Publishing later creates the cloud object under the host's account.
 
 Offline sessions show `OFFLINE · host authority` in the status line at all times, and every peer sees it too.
 
@@ -325,7 +324,7 @@ codypaste run [file] [flags] [-- <args>]
   --env KEY=VAL        Repeatable; local mode only
 ```
 
-Default is **local execution** with your interpreter: free, no account, no quota. `--sandbox` is the isolated path and is plan-gated ([execution](../01-architecture/execution.md)).
+Default is **local execution** with your interpreter: free, no account, no quota. `--sandbox` is the isolated path and is plan-gated.
 
 ### 5.10 `snapshot` / `diff` / `restore` / `history`
 
@@ -481,7 +480,7 @@ Preserve: line endings (detected once, restored), final-newline presence, BOM re
 
 ### 6.5 Saves become differential edits
 
-Diff `lastSyncedText → newLocalText` and apply as **one Yjs transaction**. Diffing forward from `lastSyncedText` (not the previous disk state) is what makes concurrency correct: remote edits already merged are inside `lastSyncedText` and can never be reverted by a stale save ([FR-CLI-09](../00-product/requirements.md#22-cli-and-local-development-fr-cli)).
+Diff `lastSyncedText → newLocalText` and apply as **one Yjs transaction**. Diffing forward from `lastSyncedText` (not the previous disk state) is what makes concurrency correct: remote edits already merged are inside `lastSyncedText` and can never be reverted by a stale save.
 
 ### 6.6 Reconnect
 
@@ -518,7 +517,7 @@ Never print file content. `--verbose` prints frame **sizes**, never payloads. `N
 
 ## 8. Auth, config, identity
 
-**Auth.** `codypaste auth login` runs a browser device flow: it opens `/v1/auth/cli`, which redirects to a loopback listener with a one-time code. No hand-pasted tokens. Anonymous use is the default and requires no login; `auth login` claims the pad ([FR-AUTH-03](../00-product/requirements.md#2-identity-and-accounts-fr-auth)).
+**Auth.** `codypaste auth login` runs a browser device flow: it opens `/v1/auth/cli`, which redirects to a loopback listener with a one-time code. No hand-pasted tokens. Anonymous use is the default and requires no login; `auth login` claims the pad.
 
 **Token storage.** OS keychain where available (Windows Credential Manager, macOS Keychain, libsecret). Fallback: `~/.config/codypaste/credentials.json`, mode `0600`. Never in argv, never in `--json`, never in shell history.
 
@@ -579,7 +578,7 @@ Scripts branch on codes, never on text. `--json` always includes `code` and `mes
 
 ## 10. Premium gating
 
-Gating is a **product and server concern**, specified once in [entitlements](../00-product/entitlements.md) and consumed identically by the web app and the CLI.
+Gating is a **product and server concern**, consumed identically by the web app and the CLI.
 
 ### 10.1 The non-negotiable rule
 
@@ -605,7 +604,7 @@ Consequences:
 | Guest leases, multi-site | `doctor`, `version`, `update` |
 | 8 h leases (free: 4 h) | Anonymous use |
 
-The right-hand column is a commitment, not a marketing line: gating data export or accessibility would be indefensible ([entitlements § 6](../00-product/entitlements.md#6-what-is-never-gated)).
+The right-hand column is a commitment, not a marketing line: gating data export or accessibility would be indefensible.
 
 ### 10.3 UX rules
 
@@ -613,8 +612,8 @@ The right-hand column is a commitment, not a marketing line: gating data export 
 2. **Exit 9**, never 1, so scripts can distinguish "paywall" from "broken".
 3. **Never silently degrade.** If a gated flag is passed, say so; do not ignore it.
 4. **No nagging.** At most one line per session, no repeat prompts, and `--quiet` suppresses it.
-5. **Downgrade never destroys data.** Over-limit content becomes read-only, never deleted ([FR-BILL-03](../00-product/requirements.md#16-billing-and-plans-fr-bill)).
-6. **The free tier stays genuinely useful**: full anonymous collaboration, one file, WASM execution, 7-day history, export. See [feature-matrix § 3](../00-product/feature-matrix.md#3-plan-entitlements).
+5. **Downgrade never destroys data.** Over-limit content becomes read-only, never deleted.
+6. **The free tier stays genuinely useful**: full anonymous collaboration, one file, WASM execution, 7-day history, export.
 
 ### 10.4 CLI entitlement surface
 
@@ -639,7 +638,7 @@ codypaste status --json | jq .entitlements
 - **TLS only.** Plaintext solely for loopback with `--insecure-localhost`. Certificate errors are fatal; there is no skip-verify flag.
 - **Share tokens and pairing tokens never appear in logs or `--json`.**
 - **`serve` binds to private interfaces by default** and refuses public binds without an explicit override; it prints the bound address and reachable peers.
-- **Offline mode is labeled at all times** and creates a new local session rather than exposing cloud content ([ADR-0009](../02-decisions/0009-device-pairing.md)).
+- **Offline mode is labeled at all times** and creates a new local session rather than exposing cloud content.
 - **Device pinning:** the peer stores the host's public key; a changed key forces a loud re-pair.
 - **PIN rate limiting:** 5 attempts/minute, then lockout. PINs are short-lived and single-session.
 - **`run` is not a sandbox.** It executes with your local permissions — stated plainly in `--help`. Use `--sandbox` when isolation matters.
@@ -654,7 +653,7 @@ codypaste status --json | jq .entitlements
 
 | Limit | Value |
 |---|---|
-| File size | 2 MB default (configurable to 5 MB; [FR-WS-06](../00-product/requirements.md#3-workspaces-projects-and-files-fr-ws)) |
+| File size | 2 MB default (configurable to 5 MB) |
 | Encoding | UTF-8 (BOM optional) and UTF-16 LE/BE (BOM optional when unambiguous) |
 | Binary files | Refused with format-named guidance; use display mode |
 | Bound files per process | 1 (Free) / 50 with `watch` (Pro) |

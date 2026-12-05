@@ -7,8 +7,18 @@ web/
 deploy/
 DEPLOYMENT.md
 
-# Internal working notes
+# Internal working notes and planning material — kept local, never published
 TODO.md
+research-report.md
+.env.example
+docs/00-product/
+docs/02-decisions/
+docs/03-operations/
+docs/04-delivery/
+docs/05-build/
+docs/glossary.md
+docs/01-architecture/*
+!docs/01-architecture/lan-mode.md
 
 # Node / pnpm
 node_modules/
@@ -17,7 +27,6 @@ node_modules/
 # Secrets and local environment
 .env
 .env.*
-!.env.example
 
 # OS noise
 .DS_Store

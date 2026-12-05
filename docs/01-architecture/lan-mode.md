@@ -2,8 +2,7 @@
 
 **Status:** Draft `v0.1` · 2026-11-20
 **Owners:** Realtime, Platform
-**Related:** [realtime](./realtime.md) · [stack § 12](./stack.md#12-lan-mode-the-same-stack-locally) · [ADR-0007](../02-decisions/0007-lan-mode-transport.md) · [security § 13](../03-operations/security.md#13-lan-mode-security)
-**Requirements:** FR-LAN-01..12, NFR-PERF-09..10, NFR-SEC-10, SLO-11..12
+**Related:** [CLI spec](../06-cli/spec.md) · [CLI distribution](../06-cli/distribution.md) · [security policy](../../SECURITY.md)
 
 ## 1. What LAN mode is (and is not)
 
@@ -11,7 +10,7 @@
 
 **Is not:**
 
-- Not a second collaboration engine. Same Yjs documents, same wire protocol, same compaction and history ([realtime](./realtime.md)).
+- Not a second collaboration engine. Same Yjs documents, same wire protocol, same compaction and history.
 - Not peer-to-peer. Browsers never exchange document content directly (see §11).
 - Not a security bypass. Every LAN participant holds a **server-signed lease** (role-scoped, expiring) minted by the cloud before they can join.
 - Not an always-on service. It is started for a session, typically with one command, and stopped after.
@@ -110,7 +109,7 @@ Signing: Ed25519 with `kid`-rotated keys; the relay image pins the public keys a
 
 ### 4.2 Revocation
 
-- Online: cloud pushes a revocation to the relay over `/relay-sync` and the relay disconnects affected clients in ≤ 5 s ([FR-LAN-11](../00-product/requirements.md#21-lan-mode-and-local-collaboration-fr-lan)).
+- Online: cloud pushes a revocation to the relay over `/relay-sync` and the relay disconnects affected clients in ≤ 5 s.
 - Offline: the lease expiry bounds the window. This residual risk is explicit and bounded by `exp`, not hidden.
 - Ending a session is one click and revokes all leases for that workspace.
 
@@ -158,7 +157,7 @@ UX rules:
 
 Version compatibility: the lease carries `contractVersion`; the relay compares it to its bundled app and refuses with an actionable message. The relay also reports its version to the cloud on connect; the dashboard shows site version skew against the current release and its age, and stale sites are named in the weekly ops review.
 
-Transport: `ws://` on the LAN by default, with an explicit "trusted network" note and badge. Schools and enterprises can run `--tls` with a generated CA (one-time install), after which the badge shows `TLS` and the fingerprint is pinned in the lease. Honest trade-off documented in [security § 13](../03-operations/security.md#13-lan-mode-security).
+Transport: `ws://` on the LAN by default, with an explicit "trusted network" note and badge. Schools and enterprises can run `--tls` with a generated CA (one-time install), after which the badge shows `TLS` and the fingerprint is pinned in the lease. The plaintext/TLS trade-off is stated in-product and summarized in the [security policy](../../SECURITY.md).
 
 ## 7. Sync-of-record, outage, and merge
 
@@ -172,7 +171,7 @@ Transport: `ws://` on the LAN by default, with an explicit "trusted network" not
 ## 8. Permissions
 
 - Role comes from the lease, not from the relay's opinion. Relay-side enforcement is mandatory, not advisory.
-- Guests from another team get a **guest lease** scoped to listed docs and a role; they cannot enumerate the workspace or see unlisted files ([FR-PERM-06](../00-product/requirements.md#7-permissions-and-sharing-fr-perm), [FR-LAN-12](../00-product/requirements.md#21-lan-mode-and-local-collaboration-fr-lan)).
+- Guests from another team get a **guest lease** scoped to listed docs and a role; they cannot enumerate the workspace or see unlisted files.
 - Commenter and viewer leases are enforced at the frame level; UI hiding is never the control.
 - A relay compromise is bounded: it can read/write only the docs in active leases, only for the lease duration, and only while its machine credential is valid. The credential can be revoked centrally.
 

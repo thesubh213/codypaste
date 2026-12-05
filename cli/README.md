@@ -90,7 +90,7 @@ codypaste connect src/server.ts            # creates a pad and prints a share li
 codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
 ```
 
-Cloud commands call the API documented in [`docs/01-architecture/api.md`](../docs/01-architecture/api.md).
+Cloud commands call the hosted API, which is not part of this repository.
 They require a reachable API (default `https://api.codypaste.link`, override with
 `--api`). Plaintext HTTP is accepted only for loopback with
 `--insecure-localhost`; certificate errors are fatal and there is no
