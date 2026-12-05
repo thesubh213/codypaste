@@ -289,6 +289,8 @@ type ControlStatus struct {
 	Protocol     int             `json:"protocol"`
 	RTTp50Ms     int64           `json:"rttP50Ms,omitempty"`
 	RTTp99Ms     int64           `json:"rttP99Ms,omitempty"`
+	SHA256       string          `json:"sha256,omitempty"`
+	Encoding     string          `json:"encoding,omitempty"`
 }
 
 // GetStatus fetches the process status.
@@ -350,6 +352,31 @@ func (c *ControlClient) Restore(ctx context.Context, text string) error {
 // RunOutput streams command output into the session.
 func (c *ControlClient) RunOutput(ctx context.Context, out protocol.RunOutput) error {
 	return c.call(ctx, http.MethodPost, "/run", out, nil)
+}
+
+// RotatePIN changes the relay's room PIN (host processes only).
+func (c *ControlClient) RotatePIN(ctx context.Context, pin string) error {
+	return c.call(ctx, http.MethodPost, "/host/pin", map[string]string{"pin": pin}, nil)
+}
+
+// ExtendTTL pushes the session's auto-stop deadline out (host processes only).
+func (c *ControlClient) ExtendTTL(ctx context.Context, d time.Duration) (time.Time, error) {
+	var out struct {
+		ExpiresAt string `json:"expiresAt"`
+	}
+	if err := c.call(ctx, http.MethodPost, "/host/ttl", map[string]int64{"durationSec": int64(d.Seconds())}, &out); err != nil {
+		return time.Time{}, err
+	}
+	next, err := time.Parse(time.RFC3339, out.ExpiresAt)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return next, nil
+}
+
+// Rename changes the room name (host processes only).
+func (c *ControlClient) Rename(ctx context.Context, name string) error {
+	return c.call(ctx, http.MethodPost, "/host/name", map[string]string{"name": name}, nil)
 }
 
 func (c *ControlClient) call(ctx context.Context, method, path string, body any, out any) error {

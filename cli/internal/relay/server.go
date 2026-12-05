@@ -12,11 +12,14 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 	"github.com/codypaste/cli/internal/buildinfo"
@@ -112,7 +115,12 @@ type DocInfo struct {
 	ID       string `json:"id"`
 	Name     string `json:"name,omitempty"`
 	Language string `json:"language,omitempty"`
+	Bytes    int64  `json:"bytes"`
+	Lines    int64  `json:"lines"`
+	SHA256   string `json:"sha256,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
 	Peers    int    `json:"peers"`
+	ReadOnly bool   `json:"readOnly,omitempty"`
 }
 
 type docState struct {
@@ -202,6 +210,7 @@ type Server struct {
 	done       chan struct{}
 	stopOnce   sync.Once
 	tlsInfo    *TLSMaterial
+	chatLog    *chatRing
 }
 
 type deviceToken struct {
@@ -265,6 +274,7 @@ func New(cfg Config) (*Server, error) {
 		devices: map[string]*deviceToken{},
 		pairs:   map[string]*pairToken{},
 		limiter: newPINLimiter(),
+		chatLog: newChatRing(),
 		done:    make(chan struct{}),
 	}
 	for _, dc := range cfg.Docs {
@@ -390,6 +400,11 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/join", s.handleJoin)
 	mux.HandleFunc("/control/", s.handleControlDisabled)
 	mux.HandleFunc("/sync", s.handleSync)
+	mux.HandleFunc("/download", s.handleDownload)
+	mux.HandleFunc("/preview", s.handlePreview)
+	mux.HandleFunc("/chat", s.handleChat)
+	mux.HandleFunc("/chat/messages", s.handleChatMessages)
+	mux.HandleFunc("/members", s.handleMembers)
 	mux.HandleFunc("/qr.png", s.handleQR)
 	mux.HandleFunc("/favicon.svg", s.handleFavicon)
 	mux.HandleFunc("/j/", s.handleJoinPage)
@@ -443,6 +458,121 @@ func (s *Server) Port() int { return s.port }
 // ExpiresAt returns the auto-stop deadline.
 func (s *Server) ExpiresAt() time.Time { return s.expires }
 
+// PinRequired reports whether the room needs a PIN.
+func (s *Server) PinRequired() bool { return s.cfg.Pin != "" }
+
+// SetPin replaces the room PIN. It returns an error for a malformed value.
+func (s *Server) SetPin(pin string) error {
+	if pin != "" {
+		if len(pin) < 4 || len(pin) > 6 {
+			return fmt.Errorf("a PIN must be 4-6 digits")
+		}
+		for _, r := range pin {
+			if r < '0' || r > '9' {
+				return fmt.Errorf("a PIN must be 4-6 digits")
+			}
+		}
+	}
+	s.mu.Lock()
+	s.cfg.Pin = pin
+	s.mu.Unlock()
+	s.broadcastAll(controlFrame("host", "the room PIN was changed by the host"), nil)
+	return nil
+}
+
+// ExtendTTL pushes the auto-stop deadline out by d. The extension is measured
+// from the later of now and the current deadline, so it can only ever move the
+// deadline forward, and the result is capped at 8 hours from now.
+func (s *Server) ExtendTTL(d time.Duration) (time.Time, error) {
+	if d <= 0 {
+		return s.expires, fmt.Errorf("extension must be positive")
+	}
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	from := s.expires
+	if from.Before(now) {
+		from = now
+	}
+	next := from.Add(d)
+	if cap := now.Add(8 * time.Hour); next.After(cap) {
+		return s.expires, fmt.Errorf("a session cannot outlive 8 hours from now")
+	}
+	s.expires = next
+	return next, nil
+}
+
+// Rename changes the room name shown to peers and on the join page.
+func (s *Server) Rename(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("a room name cannot be empty")
+	}
+	if len(name) > 64 {
+		name = name[:64]
+	}
+	s.mu.Lock()
+	s.cfg.SessionName = name
+	s.mu.Unlock()
+	s.broadcastAll(controlFrame("host", "the room was renamed to "+name), nil)
+	return nil
+}
+
+// controlFrame frames a host system message for the session socket.
+func controlFrame(from, body string) []byte {
+	frame, _ := protocol.EncodeJSON(protocol.MsgChat, protocol.ChatMessage{
+		From: from, Kind: "system", Body: body, TS: time.Now().UTC().Format(time.RFC3339),
+	})
+	return frame
+}
+
+// DocText returns one document's canonical text and whether it exists.
+func (s *Server) DocText(docID string) (string, bool) {
+	d, ok := s.docs[docID]
+	if !ok {
+		return "", false
+	}
+	return d.text(), true
+}
+
+// DocDownload returns a document's bytes in its original on-disk encoding and
+// a suggested filename. For an unbound document (relay with no --file) the
+// canonical UTF-8 text is returned.
+func (s *Server) DocDownload(docID string) (data []byte, name, contentType string, ok bool) {
+	d, exists := s.docs[docID]
+	if !exists {
+		return nil, "", "", false
+	}
+	text := d.text()
+	name = d.name
+	if name == "" {
+		name = d.id
+	}
+	if d.bridge != nil && d.bridge.Path() != "" {
+		name = filepath.Base(d.bridge.Path())
+		if raw, err := os.ReadFile(d.bridge.Path()); err == nil {
+			data = raw
+		}
+	}
+	if data == nil {
+		data = syncfile.Encode(text, d.bridgeEncoding())
+	}
+	contentType = "application/octet-stream"
+	if utf8.Valid(data) {
+		contentType = "text/plain; charset=utf-8"
+	}
+	return data, name, contentType, true
+}
+
+// d.bridgeEncoding returns the encoding to use for a synthesized download; an
+// unbound doc is plain UTF-8.
+func (d *docState) bridgeEncoding() syncfile.Encoding {
+	if d.bridge == nil {
+		return syncfile.Encoding{}
+	}
+	return d.bridge.Encoding()
+}
+
 // Info returns the public relay description.
 func (s *Server) Info() Info {
 	s.mu.Lock()
@@ -482,7 +612,22 @@ func (s *Server) Info() Info {
 		d.mu.Lock()
 		peers := len(d.peers)
 		d.mu.Unlock()
-		inf.Docs = append(inf.Docs, DocInfo{ID: d.id, Name: d.name, Language: d.language, Peers: peers})
+		di := DocInfo{ID: d.id, Name: d.name, Language: d.language, Peers: peers}
+		text := d.text()
+		di.Bytes = int64(len(text))
+		di.Lines = int64(strings.Count(text, "\n"))
+		if di.Lines == 0 && text != "" {
+			di.Lines = 1
+		}
+		di.SHA256 = syncfile.Fingerprint(text)
+		di.Encoding = "utf-8"
+		if d.bridge != nil {
+			enc := d.bridge.Encoding()
+			if enc.UTF16 != "" {
+				di.Encoding = "utf-16" + enc.UTF16
+			}
+		}
+		inf.Docs = append(inf.Docs, di)
 	}
 	return inf
 }
@@ -519,6 +664,7 @@ func (s *Server) Chat(msg protocol.ChatMessage) {
 	if err != nil {
 		return
 	}
+	s.recordChat(msg)
 	s.broadcastAll(frame, nil)
 }
 
@@ -1113,6 +1259,24 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			}
 		case protocol.MsgChat, protocol.MsgRun:
 			// Relay chat and run output to every other peer.
+			if mt == protocol.MsgChat {
+				var cm protocol.ChatMessage
+				if protocol.DecodeJSON(payload, &cm) == nil {
+					if cm.ID == "" {
+						cm.ID = fmt.Sprintf("%d", time.Now().UnixNano())
+					}
+					if cm.From == "" {
+						cm.From = p.name
+					}
+					if cm.Kind == "" {
+						cm.Kind = "chat"
+					}
+					if cm.TS == "" {
+						cm.TS = time.Now().UTC().Format(time.RFC3339)
+					}
+					s.recordChat(cm)
+				}
+			}
 			d.broadcast(frameFor(mt, payload), p)
 		case protocol.MsgPong:
 			// no-op

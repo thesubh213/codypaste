@@ -78,10 +78,24 @@ func TestPageStrings(t *testing.T) {
 	}
 }
 
+func TestEveryCatalogHasEveryWebKey(t *testing.T) {
+	for key := range catalogs["en"] {
+		if !strings.HasPrefix(key, "web.") {
+			continue
+		}
+		for _, lang := range Supported {
+			if _, ok := catalogs[lang.Code][key]; !ok {
+				t.Errorf("%s is missing %q", lang.Code, key)
+			}
+		}
+	}
+}
+
 func TestEveryCatalogIsCompleteEnough(t *testing.T) {
 	required := []string{
 		"web.heading", "web.codeLabel", "web.copy", "web.pinLabel", "web.unlock",
 		"web.steps", "web.peers", "web.expires", "web.file", "web.language",
+		"web.fileNote", "web.step1", "web.step2", "web.step3", "web.offline",
 		"web.mode", "web.qr", "web.hostNote", "web.footer",
 		"discover.title", "discover.hint", "banner.session", "banner.code",
 	}
