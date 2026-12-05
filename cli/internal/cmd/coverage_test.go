@@ -555,7 +555,9 @@ func TestCommandHelpers(t *testing.T) {
 	for alias, want := range map[string]string{
 		"ts": "typescript", "js": "javascript", "py": "python", "golang": "go",
 		"rs": "rust", "c++": "cpp", "sh": "shell", "bash": "shell", "zsh": "shell",
-		"md": "markdown", "yml": "yaml", "TS": "typescript",
+		"md": "markdown", "yml": "yaml", "TS": "typescript", "pwsh": "powershell",
+		"ps1": "powershell", "bat": "batch", "docker": "dockerfile",
+		"make": "makefile", "c#": "csharp", "tex": "latex", "asm": "assembly",
 	} {
 		if got, err := normalizeLanguage(alias); err != nil || got != want {
 			t.Fatalf("normalizeLanguage(%s) = %q err=%v", alias, got, err)

@@ -216,9 +216,13 @@ func TestRefusesBinaryAndOversize(t *testing.T) {
 		t.Fatal(err)
 	}
 	b3 := New(Options{Path: utf16})
-	if err := b3.Open(); err == nil {
-		t.Fatal("expected UTF-16 file to be refused")
+	if err := b3.Open(); err != nil {
+		t.Fatalf("UTF-16 LE file was refused: %v", err)
 	}
+	if got := b3.Doc().Text(); got != "ab" {
+		t.Fatalf("UTF-16 text = %q", got)
+	}
+	b3.Close()
 }
 
 func TestAtomicWriteNeverLeavesFragment(t *testing.T) {
