@@ -25,9 +25,9 @@ jobs:
       run:
         working-directory: cli
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           # cli/go.mod states the minimum toolchain. Pin to the newest patch of
           # that minor version here, because setup-go treats the directive as an
@@ -67,8 +67,8 @@ jobs:
       run:
         working-directory: cli
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           # Scan the same toolchain the release is built with.
           go-version: '1.26.x'
