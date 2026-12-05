@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // Enabled reports whether telemetry is on. The default is on (opt-out), but

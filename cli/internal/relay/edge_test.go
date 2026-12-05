@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/identity"
-	"github.com/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
 func startEdgeRelay(t *testing.T, mode Mode, maxPeers int, leases *LeaseVerifier, pin string) (*Server, *identity.Identity) {

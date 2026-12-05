@@ -17,8 +17,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
 // Target describes where to sync.

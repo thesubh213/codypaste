@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func TestFreeDefaultsDenyUnknownFeatures(t *testing.T) {

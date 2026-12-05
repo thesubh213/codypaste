@@ -4,8 +4,8 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/discovery"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/discovery"
 )
 
 // startDiscovery advertises the session over mDNS and records it in the local

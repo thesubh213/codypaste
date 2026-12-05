@@ -20,11 +20,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/credentials"
-	"github.com/codypaste/cli/internal/entitlements"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/credentials"
+	"github.com/thesubh213/codypaste/cli/internal/entitlements"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // Client is an authenticated API client.

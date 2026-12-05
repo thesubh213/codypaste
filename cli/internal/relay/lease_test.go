@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 func signLease(t *testing.T, kid string, priv ed25519.PrivateKey, claims LeaseClaims) string {

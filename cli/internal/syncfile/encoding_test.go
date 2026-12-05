@@ -9,7 +9,7 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func encodeUTF16ForTest(text, order string, bom bool) []byte {

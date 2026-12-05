@@ -23,10 +23,10 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
 	"github.com/fsnotify/fsnotify"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // State is the sync state machine from spec §6.1.

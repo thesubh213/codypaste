@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/store"
 )
 
 func writeGoProgram(t *testing.T, dir, name, body string) string {

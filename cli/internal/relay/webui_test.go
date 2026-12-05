@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 )
 
 func TestJoinPageContent(t *testing.T) {

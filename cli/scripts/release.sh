@@ -32,7 +32,7 @@ mkdir -p "$OUT"
 # Each entry is os/arch, so the loop stays one word per target under POSIX sh.
 TARGETS="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64"
 
-LDFLAGS="-s -w -X github.com/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/codypaste/cli/internal/buildinfo.Date=${DATE}"
+LDFLAGS="-s -w -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Date=${DATE}"
 
 echo "building ${VERSION} (${COMMIT})"
 for target in $TARGETS; do

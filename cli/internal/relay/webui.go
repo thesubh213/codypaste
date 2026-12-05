@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/i18n"
-	"github.com/codypaste/cli/internal/protocol"
-	"github.com/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/i18n"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 	"rsc.io/qr"
 )
 

@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
-	"github.com/codypaste/cli/internal/shortid"
 	"github.com/spf13/cobra"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 )
 
 // newHostCmd groups controls that only the process owning the relay can run.

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func TestNewTextAndUTF16(t *testing.T) {

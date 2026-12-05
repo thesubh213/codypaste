@@ -5,10 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/output"
-	"github.com/codypaste/cli/internal/syncfile"
 	"github.com/spf13/cobra"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/output"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 func newInspectCmd(g *Globals) *cobra.Command {

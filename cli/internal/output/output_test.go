@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func testOutput(json, quiet bool, color bool) (*Output, *bytes.Buffer, *bytes.Buffer) {

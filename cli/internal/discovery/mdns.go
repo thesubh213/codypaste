@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 )
 
 // mdnsGroup is the IPv4 multicast group and port reserved for mDNS.

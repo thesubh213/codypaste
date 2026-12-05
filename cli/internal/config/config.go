@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
-	"github.com/codypaste/cli/internal/i18n"
+	"github.com/thesubh213/codypaste/cli/internal/i18n"
 )
 
 // Defaults.

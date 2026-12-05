@@ -13,8 +13,8 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"golang.org/x/term"
 )
 

@@ -6,7 +6,7 @@ import (
 	"runtime"
 )
 
-// Injected with -ldflags "-X github.com/codypaste/cli/internal/buildinfo.Version=..."
+// Injected with -ldflags "-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version=..."
 var (
 	Version = "dev"
 	Commit  = "none"

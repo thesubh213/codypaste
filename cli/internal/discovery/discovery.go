@@ -23,8 +23,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/fsutil"
-	"github.com/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 )
 
 // ServiceType is the DNS-SD service used on the LAN.

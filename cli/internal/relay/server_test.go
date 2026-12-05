@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/identity"
-	"github.com/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 func testIdentity(t *testing.T) *identity.Identity {

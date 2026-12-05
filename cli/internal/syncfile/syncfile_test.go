@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func tempDir(t *testing.T) string {

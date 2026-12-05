@@ -8,10 +8,10 @@ import (
 	"testing"
 	"unicode/utf16"
 
-	"github.com/codypaste/cli/internal/control"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/store"
-	"github.com/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/control"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 func utf16LE(text string, bom bool) []byte {

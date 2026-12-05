@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
 func TestControlEndpointAuthAndOperations(t *testing.T) {

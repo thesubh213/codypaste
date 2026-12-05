@@ -22,14 +22,14 @@ import (
 	"unicode/utf8"
 
 	"github.com/coder/websocket"
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/discovery"
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/fsutil"
-	"github.com/codypaste/cli/internal/identity"
-	"github.com/codypaste/cli/internal/protocol"
-	"github.com/codypaste/cli/internal/shortid"
-	"github.com/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/discovery"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 // ContractVersion is the lease/protocol contract this relay speaks.

@@ -4,7 +4,7 @@ package main
 import (
 	"os"
 
-	"github.com/codypaste/cli/internal/cmd"
+	"github.com/thesubh213/codypaste/cli/internal/cmd"
 )
 
 func main() {

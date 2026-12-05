@@ -12,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // Identity is a device keypair.

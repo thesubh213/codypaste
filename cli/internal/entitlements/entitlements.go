@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // Limits mirror the server's limits object. Null means unlimited, represented

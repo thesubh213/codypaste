@@ -13,17 +13,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/control"
-	"github.com/codypaste/cli/internal/discovery"
-	"github.com/codypaste/cli/internal/document"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/identity"
-	"github.com/codypaste/cli/internal/output"
-	"github.com/codypaste/cli/internal/relay"
-	"github.com/codypaste/cli/internal/store"
-	"github.com/codypaste/cli/internal/syncfile"
-	"github.com/codypaste/cli/internal/update"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/control"
+	"github.com/thesubh213/codypaste/cli/internal/discovery"
+	"github.com/thesubh213/codypaste/cli/internal/document"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
+	"github.com/thesubh213/codypaste/cli/internal/output"
+	"github.com/thesubh213/codypaste/cli/internal/relay"
+	"github.com/thesubh213/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/update"
 )
 
 func TestWatchHostInProcess(t *testing.T) {

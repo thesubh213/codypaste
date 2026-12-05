@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/config"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/config"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/store"
 )
 
 func testGlobals(t *testing.T) *Globals {

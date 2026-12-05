@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/credentials"
-	"github.com/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/credentials"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 func testClient(t *testing.T, base string) *Client {

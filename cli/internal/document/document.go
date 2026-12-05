@@ -9,8 +9,8 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
-	"github.com/codypaste/cli/internal/exitcode"
 	"github.com/reearth/ygo/crdt"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 )
 
 // ErrDiverged means the caller's expected baseline no longer matches the

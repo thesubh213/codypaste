@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
 // handleDownload serves one document in its original on-disk encoding. When the

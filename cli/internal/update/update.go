@@ -20,9 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 )
 
 // ReleaseBase is where latest.json lives. GitHub's "latest release" asset

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/store"
 )
 
 func globalsAt(dir string) *Globals {

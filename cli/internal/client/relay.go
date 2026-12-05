@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/buildinfo"
-	"github.com/codypaste/cli/internal/identity"
-	"github.com/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
 // RelayCAEnv names a PEM file to trust for a self-signed relay (the CA that

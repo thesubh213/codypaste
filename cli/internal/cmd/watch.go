@@ -12,14 +12,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/codypaste/cli/internal/control"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
-	"github.com/codypaste/cli/internal/protocol"
-	"github.com/codypaste/cli/internal/relay"
-	"github.com/codypaste/cli/internal/shortid"
-	"github.com/codypaste/cli/internal/store"
-	"github.com/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/control"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/relay"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 // watchedFile is one bound file inside `codypaste watch`.

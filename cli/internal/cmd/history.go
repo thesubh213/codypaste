@@ -15,16 +15,16 @@ import (
 	"sync"
 	"time"
 
-	"github.com/codypaste/cli/internal/api"
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/diff"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/fsutil"
-	"github.com/codypaste/cli/internal/output"
-	"github.com/codypaste/cli/internal/protocol"
-	"github.com/codypaste/cli/internal/store"
-	"github.com/codypaste/cli/internal/syncfile"
 	"github.com/spf13/cobra"
+	"github.com/thesubh213/codypaste/cli/internal/api"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/diff"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/output"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/store"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 // resolveSessionID accepts an explicit id, an active session, or the sole

@@ -1,4 +1,4 @@
-module github.com/codypaste/cli
+module github.com/thesubh213/codypaste/cli
 
 go 1.26.0
 

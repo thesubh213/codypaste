@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/codypaste/cli/internal/protocol"
-	"github.com/codypaste/cli/internal/shortid"
-	"github.com/codypaste/cli/internal/syncfile"
+	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
+	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
 
 // startMultiRelay hosts one unbound doc and one bridge-backed doc so the page

@@ -9,9 +9,9 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 EXE     ?= $(if $(filter windows,$(shell go env GOOS)),.exe,)
 
 LDFLAGS = -s -w \
-	-X github.com/codypaste/cli/internal/buildinfo.Version=$(VERSION) \
-	-X github.com/codypaste/cli/internal/buildinfo.Commit=$(COMMIT) \
-	-X github.com/codypaste/cli/internal/buildinfo.Date=$(DATE)
+	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version=$(VERSION) \
+	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Commit=$(COMMIT) \
+	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Date=$(DATE)
 
 .PHONY: build test vet race lint static release clean fmt
 

@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/client"
-	"github.com/codypaste/cli/internal/discovery"
-	"github.com/codypaste/cli/internal/exitcode"
-	"github.com/codypaste/cli/internal/i18n"
-	"github.com/codypaste/cli/internal/shortid"
 	"github.com/spf13/cobra"
+	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/discovery"
+	"github.com/thesubh213/codypaste/cli/internal/exitcode"
+	"github.com/thesubh213/codypaste/cli/internal/i18n"
+	"github.com/thesubh213/codypaste/cli/internal/shortid"
 )
 
 // newDiscoverCmd lists sessions on the local network and in the local index.

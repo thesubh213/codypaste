@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 	"github.com/zalando/go-keyring"
 )
 
