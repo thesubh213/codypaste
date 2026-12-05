@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in the CLI does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not report security vulnerabilities here. Use
+        [private vulnerability reporting](https://github.com/thesubh213/codypaste/security/advisories/new)
+        as described in SECURITY.md.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `codypaste version`
+      placeholder: v1.0.4 (abc1234, 2026-11-30)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - Windows
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command you ran
+      description: Paste the exact command, with any secrets removed
+      placeholder: codypaste join ABC-DEF --pin **** --file lesson.py
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Include the full output. Add `--json` if the command supports it.
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Diagnostics
+      description: Paste the relevant part of `codypaste doctor`
+      render: text
+    validations:
+      required: false

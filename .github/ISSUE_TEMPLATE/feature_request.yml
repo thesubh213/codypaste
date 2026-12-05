@@ -1,0 +1,45 @@
+name: Feature request
+description: Propose a change to how the CLI behaves
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a new command, flag, or wire-format change, open this first so the
+        design is settled before any code is written.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What are you trying to do, and where does the CLI get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What you would like
+      description: The command or behavior you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives you considered
+      description: Including workarounds you already use.
+    validations:
+      required: false
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Area
+      options:
+        - Session and sync
+        - File handling and encodings
+        - Discovery and pairing
+        - Browser join page
+        - Translations
+        - Distribution and install
+        - Documentation
+        - Other
+    validations:
+      required: true

@@ -1,6 +1,19 @@
 # Local agent/tool state — never published
 .commandcode/
 
+# Private: website source and production deployment kit.
+# The site is public at https://codypaste.link; its source is not.
+web/
+deploy/
+DEPLOYMENT.md
+
+# Internal working notes
+TODO.md
+
+# Node / pnpm
+node_modules/
+.pnpm-store/
+
 # Secrets and local environment
 .env
 .env.*
