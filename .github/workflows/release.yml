@@ -31,11 +31,11 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: cli/go.mod
-          # Build the release on the newest patch of the pinned minor version so
-          # the shipped binary carries the latest standard-library security
-          # fixes. go.mod states the minor version; this resolves the patch.
-          check-latest: true
+          # cli/go.mod states the minimum toolchain. Build on the newest patch of
+          # that minor version: setup-go treats the directive as an exact version,
+          # so using it directly would ship the .0 patch and miss later
+          # standard-library security fixes.
+          go-version: '1.26.x'
           cache-dependency-path: cli/go.sum
 
       - name: tests
