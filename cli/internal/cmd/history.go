@@ -23,6 +23,7 @@ import (
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/protocol"
 	"github.com/codypaste/cli/internal/store"
+	"github.com/codypaste/cli/internal/syncfile"
 	"github.com/spf13/cobra"
 )
 
@@ -579,6 +580,22 @@ func newExportCmd(g *Globals) *cobra.Command {
 				g.Output().Info("%s exported %d session(s) to %s", g.Output().Green("✓"), len(entries), dest)
 				return nil
 			}
+			if f := strings.ToLower(format); f == "md" || f == "markdown" || strings.HasSuffix(dest, ".md") {
+				if err := fsutil.WriteFileAtomic(dest, []byte(renderExportMarkdown(entries)), 0o600); err != nil {
+					return exitcode.Refusedf("cannot write %s: %v", dest, err)
+				}
+				g.Output().Result("exported", map[string]any{"path": dest, "sessions": len(entries), "format": "markdown"})
+				g.Output().Info("%s exported %d session(s) to %s", g.Output().Green("✓"), len(entries), dest)
+				return nil
+			}
+			if f := strings.ToLower(format); f == "html" || strings.HasSuffix(dest, ".html") || strings.HasSuffix(dest, ".htm") {
+				if err := fsutil.WriteFileAtomic(dest, []byte(renderExportHTML(entries)), 0o600); err != nil {
+					return exitcode.Refusedf("cannot write %s: %v", dest, err)
+				}
+				g.Output().Result("exported", map[string]any{"path": dest, "sessions": len(entries), "format": "html"})
+				g.Output().Info("%s exported %d session(s) to %s", g.Output().Green("✓"), len(entries), dest)
+				return nil
+			}
 			if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 				return exitcode.Refusedf("%v", err)
 			}
@@ -622,8 +639,95 @@ func newExportCmd(g *Globals) *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&sessionID, "session", "", "export one session")
-	cmd.Flags().StringVar(&format, "format", "zip", "zip|json")
+	cmd.Flags().StringVar(&format, "format", "zip", "zip|json|markdown|html")
 	return cmd
+}
+
+// renderExportMarkdown renders a handoff-friendly Markdown export.
+func renderExportMarkdown(entries []exportEntry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# CodyPaste export\n\n")
+	fmt.Fprintf(&b, "Exported %s · %d session(s)\n\n", time.Now().UTC().Format(time.RFC3339), len(entries))
+	for _, e := range entries {
+		fmt.Fprintf(&b, "## %s\n\n", e.Session.ID)
+		meta := []string{}
+		if e.Session.File != "" {
+			meta = append(meta, "file `"+filepath.Base(e.Session.File)+"`")
+		}
+		if e.Session.Language != "" {
+			meta = append(meta, e.Session.Language)
+		}
+		if e.Session.Mode != "" {
+			meta = append(meta, e.Session.Mode)
+		}
+		if len(meta) > 0 {
+			fmt.Fprintf(&b, "%s\n\n", strings.Join(meta, " · "))
+		}
+		fmt.Fprintf(&b, "```\n%s\n```\n\n", strings.TrimSuffix(e.Content, "\n"))
+		if len(e.Snapshots) > 0 {
+			fmt.Fprintf(&b, "### Snapshots (%d)\n\n", len(e.Snapshots))
+			for _, s := range e.Snapshots {
+				fmt.Fprintf(&b, "- **%s** · %s · %s · %d bytes\n", s.Name, s.ID, s.CreatedAt, s.Bytes)
+			}
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
+}
+
+// renderExportHTML renders a self-contained HTML export: no scripts, inline
+// styles, and every session in a <pre> so the file opens anywhere.
+func renderExportHTML(entries []exportEntry) string {
+	var b strings.Builder
+	esc := htmlEscape
+	b.WriteString("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">")
+	b.WriteString("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+	b.WriteString("<title>CodyPaste export</title><style>")
+	b.WriteString("body{font:15px/1.6 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;max-width:60rem;margin:0 auto;padding:2rem;background:#f2eee5;color:#16140f}")
+	b.WriteString("h1,h2{font-family:Georgia,serif;font-weight:400;letter-spacing:-.02em}")
+	b.WriteString("pre{background:#f7f3ea;border:1px solid rgba(20,19,15,.14);padding:1rem;overflow-x:auto;font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre-wrap}")
+	b.WriteString(".meta{color:#625c50;font-size:12px;margin:0 0 1rem}.snap{color:#625c50;font-size:13px}")
+	b.WriteString("</style></head><body>")
+	fmt.Fprintf(&b, "<h1>CodyPaste export</h1><p class=\"meta\">Exported %s · %d session(s)</p>\n",
+		time.Now().UTC().Format(time.RFC3339), len(entries))
+	for _, e := range entries {
+		fmt.Fprintf(&b, "<h2>%s</h2>\n<p class=\"meta\">", esc(e.Session.ID))
+		var meta []string
+		if e.Session.File != "" {
+			meta = append(meta, esc(filepath.Base(e.Session.File)))
+		}
+		if e.Session.Language != "" {
+			meta = append(meta, esc(e.Session.Language))
+		}
+		if e.Session.Mode != "" {
+			meta = append(meta, esc(e.Session.Mode))
+		}
+		b.WriteString(strings.Join(meta, " · "))
+		b.WriteString("</p>\n")
+		fmt.Fprintf(&b, "<pre>%s</pre>\n", esc(strings.TrimSuffix(e.Content, "\n")))
+		if len(e.Snapshots) > 0 {
+			fmt.Fprintf(&b, "<p class=\"snap\">%d snapshot(s): ", len(e.Snapshots))
+			parts := make([]string, 0, len(e.Snapshots))
+			for _, s := range e.Snapshots {
+				parts = append(parts, esc(s.Name)+" ("+s.ID+")")
+			}
+			b.WriteString(strings.Join(parts, ", "))
+			b.WriteString("</p>\n")
+		}
+	}
+	b.WriteString("</body></html>\n")
+	return b.String()
+}
+
+// htmlEscape escapes the five characters that matter inside HTML text.
+func htmlEscape(s string) string {
+	return strings.NewReplacer(
+		"&", "&amp;",
+		"<", "&lt;",
+		">", "&gt;",
+		"\"", "&quot;",
+		"'", "&#39;",
+	).Replace(s)
 }
 
 func zipWrite(zw *zip.Writer, name, content string) error {
@@ -819,12 +923,18 @@ func newWatchCmd(g *Globals) *cobra.Command {
 	var root string
 	var ignores []string
 	var maxFiles int
+	var includeIgnored, strict bool
 	cmd := &cobra.Command{
 		Use:   "watch <glob>",
 		Short: "Bind many files in one process (Pro)",
 		Long: `Binds several files to one process. Each file is an independent document with
 its own watcher and dirty-hold state; a single control endpoint reports on all
-of them.`,
+of them.
+
+Generated directories and dependency trees (node_modules, .git, dist, build,
+vendor, __pycache__, …) and binary files are skipped by default. Add patterns
+to .codypasteignore at --root, or pass --ignore; use --include-ignored to
+disable the defaults and --strict to fail instead of skipping a binary.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := g.Entitlements().Require(context.Background(), "watch"); err != nil {
@@ -841,28 +951,114 @@ of them.`,
 				base = "."
 			}
 			base = expandPath(base)
-			matches, err := globFiles(base, args[0], ignores, maxFiles)
+			patterns := append([]string(nil), ignores...)
+			if !includeIgnored {
+				patterns = append(patterns, DefaultWatchIgnores...)
+			}
+			if extra := loadIgnoreFile(base); len(extra) > 0 {
+				patterns = append(patterns, extra...)
+			}
+			matches, err := globFiles(base, args[0], patterns, maxFiles)
 			if err != nil {
 				return exitcode.Usagef("%v", err)
 			}
 			if len(matches) == 0 {
 				return exitcode.NotFoundf("no files match %q under %s", args[0], base)
 			}
-			if len(matches) > maxFiles {
-				return exitcode.Constraintf("%d files match, limit is %d", len(matches), maxFiles)
+			synced, skipped, perr := partitionSyncable(matches, strict)
+			if perr != nil {
+				return perr
+			}
+			if len(synced) == 0 {
+				return exitcode.NotFoundf("all %d matching files are binary or unreadable; pass --strict to see why", len(matches))
+			}
+			if len(skipped) > 0 && !g.JSON {
+				g.Output().Warn("skipping %d binary/unreadable file(s): %s", len(skipped), summarizeSkipped(skipped, 3))
+			}
+			if len(synced) > maxFiles {
+				return exitcode.Constraintf("%d files match, limit is %d", len(synced), maxFiles)
 			}
 			if err := checkServeLimit(g); err != nil {
 				return err
 			}
 			ctx, cancel := Ctx()
 			defer cancel()
-			return runWatchHost(ctx, g, matches, base)
+			return runWatchHost(ctx, g, synced, base)
 		},
 	}
 	cmd.Flags().StringVar(&root, "root", "", "root directory for the glob")
-	cmd.Flags().StringArrayVar(&ignores, "ignore", nil, "ignore patterns")
+	cmd.Flags().StringArrayVar(&ignores, "ignore", nil, "extra ignore patterns (in addition to .codypasteignore)")
 	cmd.Flags().IntVar(&maxFiles, "max-files", 50, "maximum bound files")
+	cmd.Flags().BoolVar(&includeIgnored, "include-ignored", false, "disable the built-in generated-directory ignores")
+	cmd.Flags().BoolVar(&strict, "strict", false, "fail on the first binary or unreadable file instead of skipping it")
 	return cmd
+}
+
+// DefaultWatchIgnores are the directories that predictably hold generated or
+// dependency content. A binary in one of them should never break a watch.
+var DefaultWatchIgnores = []string{
+	"node_modules/", ".git/", ".hg/", ".svn/", "dist/", "build/", "out/",
+	"target/", "vendor/", "bin/", "obj/", ".next/", ".nuxt/", ".vite/",
+	".cache/", "coverage/", "__pycache__/", ".venv/", "venv/", ".tox/",
+	".idea/", ".gradle/", ".terraform/",
+	"*.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+	"*.min.js", "*.min.css", "*.map", "*.wasm", "*.png", "*.jpg", "*.jpeg",
+	"*.gif", "*.webp", "*.ico", "*.pdf", "*.zip", "*.gz", "*.7z", "*.rar",
+	"*.exe", "*.dll", "*.so", "*.dylib", "*.a", "*.o", "*.pyc", "*.class",
+	"*.sqlite", "*.db", "*.mp3", "*.ogg", "*.mp4", "*.mov",
+}
+
+// loadIgnoreFile reads .codypasteignore (one pattern per line, # comments).
+func loadIgnoreFile(root string) []string {
+	for _, name := range []string{".codypasteignore", ".codypaste-ignore"} {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			continue
+		}
+		out := make([]string, 0, 16)
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			out = append(out, line)
+		}
+		return out
+	}
+	return nil
+}
+
+// partitionSyncable drops binary and unreadable files. With strict, the first
+// refusal stops the command so a caller can see exactly what failed.
+func partitionSyncable(paths []string, strict bool) ([]string, []string, error) {
+	keep := make([]string, 0, len(paths))
+	var skipped []string
+	for _, p := range paths {
+		raw, err := fsutil.ReadFileLimit(p, 5*1024*1024)
+		if err != nil {
+			if strict {
+				return nil, nil, exitcode.Refusedf("%s: %v", p, err)
+			}
+			skipped = append(skipped, p)
+			continue
+		}
+		if syncfile.LooksBinary(raw) {
+			if strict {
+				return nil, nil, exitcode.Constraintf("%s is binary; remove it from the glob or drop --strict", p)
+			}
+			skipped = append(skipped, p)
+			continue
+		}
+		keep = append(keep, p)
+	}
+	return keep, skipped, nil
+}
+
+func summarizeSkipped(paths []string, max int) string {
+	if len(paths) <= max {
+		return strings.Join(paths, ", ")
+	}
+	return strings.Join(paths[:max], ", ") + fmt.Sprintf(", +%d more", len(paths)-max)
 }
 
 func newRunCmd(g *Globals) *cobra.Command {

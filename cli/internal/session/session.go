@@ -110,6 +110,7 @@ type Config struct {
 	ApplyWindow     time.Duration
 	MaxBytes        int64
 	LineEndings     string
+	Encoding        string
 	Conflict        string
 	CreateIfMissing bool
 	Once            bool
@@ -122,8 +123,10 @@ type Config struct {
 	Open       bool
 	QR         bool
 	PrintToken bool
-	JSON       bool
-	Verbose    bool
+	// Preview prints the first N lines of the bound file in the host banner.
+	Preview int
+	JSON    bool
+	Verbose bool
 }
 
 // Runtime is a running session.
@@ -474,6 +477,7 @@ func (r *Runtime) prepareFile() error {
 		ApplyWindow: r.cfg.ApplyWindow,
 		MaxBytes:    r.cfg.MaxBytes,
 		LineEndings: r.cfg.LineEndings,
+		Encoding:    r.cfg.Encoding,
 		OnLocalUpdate: func(update []byte) {
 			r.activity.Store(time.Now().Unix())
 			if r.relay != nil {
@@ -948,14 +952,14 @@ func (r *Runtime) promptConflict(local, remote string) (string, error) {
 	if r.cfg.Out == nil || !output.IsTerminal(os.Stdin) {
 		return "", exitcode.Refusedf("local file and session differ; pass --take-local or --take-remote (no TTY to ask)")
 	}
-	r.cfg.Out.Human("")
-	r.cfg.Out.Human("%s local file and session content differ", r.cfg.Out.Yellow("!"))
-	r.cfg.Out.Human("  local:  %d bytes", len(local))
-	r.cfg.Out.Human("  remote: %d bytes", len(remote))
-	r.cfg.Out.Human("")
-	r.cfg.Out.Human("  [l] keep local file (published to the session)")
-	r.cfg.Out.Human("  [r] take the session (overwrites the local file)")
-	r.cfg.Out.Human("  [q] abort")
+	out := r.cfg.Out
+	for _, line := range conflictPreview(local, remote, out) {
+		out.Human("%s", line)
+	}
+	out.Human("")
+	out.Human("  [l] keep local file (published to the session)")
+	out.Human("  [r] take the session (overwrites the local file)")
+	out.Human("  [q] abort")
 	fmt.Fprint(os.Stderr, "choose l/r/q: ")
 	var line string
 	if _, err := fmt.Fscanln(os.Stdin, &line); err != nil {
@@ -969,6 +973,23 @@ func (r *Runtime) promptConflict(local, remote string) (string, error) {
 	default:
 		return "", exitcode.Refusedf("aborted at conflict")
 	}
+}
+
+// conflictPreview is the human-readable part of the conflict prompt: the size
+// summary followed by the unified diff. It is a pure function of the two texts
+// so the preview can be exercised without a TTY.
+func conflictPreview(local, remote string, style diff.Colorizer) []string {
+	out := []string{
+		style.Dim("!") + " local file and session content differ",
+		fmt.Sprintf("  local:  %d bytes", len(local)),
+		fmt.Sprintf("  remote: %d bytes", len(remote)),
+	}
+	res := diff.Compute(local, remote, diff.Options{})
+	out = append(out, fmt.Sprintf("  %d lines changed · +%d −%d", len(res.Hunks), res.Added, res.Removed), "")
+	if rendered := diff.Render(res, style); rendered != "" {
+		out = append(out, strings.Split(strings.TrimSuffix(rendered, "\n"), "\n")...)
+	}
+	return out
 }
 
 func (r *Runtime) handleControl(c protocol.Control) {
@@ -1095,6 +1116,15 @@ func (r *Runtime) startControl() error {
 		}
 		h.SetRole = r.relay.SetRole
 		h.Kick = r.relay.Kick
+		h.RotatePIN = func(pin string) error {
+			if err := r.relay.SetPin(pin); err != nil {
+				return err
+			}
+			r.pin = pin
+			return nil
+		}
+		h.ExtendTTL = r.relay.ExtendTTL
+		h.Rename = r.relay.Rename
 		if h.Run == nil {
 			h.Run = func(out protocol.RunOutput) error {
 				r.relay.RunOutput(out)
@@ -1154,6 +1184,9 @@ func (r *Runtime) status() control.Status {
 	}
 	if r.bridge != nil {
 		st.State = string(r.bridge.State())
+		stats := r.bridge.Stats()
+		st.SHA256 = stats.SHA256
+		st.Encoding = stats.Encoding
 	} else if r.display != nil {
 		st.State = "DISPLAY"
 	}
@@ -1313,7 +1346,48 @@ func (r *Runtime) printBanner() {
 		out.Info("  %s  %s %s", out.Dim(fmt.Sprintf("%-9s", label("token"))), out.Bold(pairToken), out.Dim("(expires "+expires.UTC().Format(time.RFC3339)+")"))
 		out.Info("  %s  %s", out.Dim(fmt.Sprintf("%-9s", label("peer"))), out.Dim("codypaste device pair --token \""+pairToken+"\""))
 	}
+	if r.cfg.Preview > 0 {
+		if text := r.currentText(); text != "" {
+			out.Human("")
+			out.Human("  %s", out.Dim(fmt.Sprintf("first %d lines", r.cfg.Preview)))
+			for _, line := range previewHead(text, r.cfg.Preview) {
+				out.Human("  %s", line)
+			}
+		}
+	}
 	out.Human("")
+}
+
+// currentText returns the document text for the banner preview.
+func (r *Runtime) currentText() string {
+	if r.bridge != nil {
+		if doc := r.bridge.Doc(); doc != nil {
+			return doc.Text()
+		}
+	}
+	if r.display != nil {
+		return r.display.Text()
+	}
+	return ""
+}
+
+// previewHead returns at most n lines, marking truncation with an ellipsis.
+func previewHead(text string, n int) []string {
+	if n <= 0 {
+		return nil
+	}
+	lines := strings.Split(text, "\n")
+	truncated := len(lines) > n
+	if truncated {
+		lines = lines[:n]
+	}
+	if len(lines) > 0 && lines[len(lines)-1] == "" && !truncated {
+		lines = lines[:len(lines)-1]
+	}
+	if truncated {
+		lines = append(lines, "…")
+	}
+	return lines
 }
 
 // startStatusLine enables the redrawn footer on an interactive terminal.

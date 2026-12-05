@@ -24,6 +24,7 @@ import (
 	"github.com/codypaste/cli/internal/session"
 	"github.com/codypaste/cli/internal/shortid"
 	"github.com/codypaste/cli/internal/store"
+	"github.com/codypaste/cli/internal/syncfile"
 	"github.com/spf13/cobra"
 )
 
@@ -72,6 +73,7 @@ type bindFlags struct {
 	firewall    string
 	portSet     bool
 	name        string
+	preview     int
 }
 
 func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
@@ -82,7 +84,7 @@ func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
 	cmd.Flags().StringVar(&f.file, "file", "", "explicit file path")
 	cmd.Flags().StringVar(&f.language, "language", "", "override extension detection")
 	cmd.Flags().BoolVar(&f.createMiss, "create-if-missing", false, "create the file if absent")
-	cmd.Flags().StringVar(&f.encoding, "encoding", "utf-8", "file encoding (utf-8 only in v1)")
+	cmd.Flags().StringVar(&f.encoding, "encoding", "auto", "file encoding: auto|utf-8|utf-16|utf-16le|utf-16be")
 	cmd.Flags().StringVar(&f.lineEndings, "line-endings", "auto", "line endings: lf|crlf|auto")
 	cmd.Flags().BoolVar(&f.followLinks, "follow-symlinks", true, "resolve and bind the real path")
 
@@ -114,6 +116,7 @@ func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
 	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
 	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
 	cmd.Flags().StringVar(&f.name, "name", "", "display name for this participant (default: hostname)")
+	cmd.Flags().IntVar(&f.preview, "preview", 0, "print the first N lines of the file in the banner")
 }
 
 func addServeFlags(cmd *cobra.Command, f *bindFlags) {
@@ -133,6 +136,7 @@ func addServeFlags(cmd *cobra.Command, f *bindFlags) {
 	cmd.Flags().BoolVar(&f.noDiscover, "no-discover", false, "do not advertise the session on the LAN")
 	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
 	cmd.Flags().StringVar(&f.name, "name", "", "session and host name shown to peers (default: hostname)")
+	cmd.Flags().IntVar(&f.preview, "preview", 0, "print the first N lines of the file in the banner")
 }
 
 // resolveFile picks the positional path or --file.
@@ -164,8 +168,8 @@ func languageFor(path, override string) (string, error) {
 }
 
 func (f *bindFlags) validate(cmd *cobra.Command) error {
-	if f.encoding != "" && !strings.EqualFold(f.encoding, "utf-8") && !strings.EqualFold(f.encoding, "utf8") {
-		return exitcode.Constraintf("only utf-8 is supported in v1 (got %q)", f.encoding)
+	if _, err := syncfile.NormalizeEncoding(f.encoding); err != nil {
+		return err
 	}
 	switch strings.ToLower(f.format) {
 	case "", "text", "json":
@@ -229,6 +233,9 @@ func (f *bindFlags) validate(cmd *cobra.Command) error {
 		if _, err := firewall.ParseMode(f.firewall); err != nil {
 			return exitcode.Usagef("%v", err)
 		}
+	}
+	if f.preview < 0 || f.preview > 200 {
+		return exitcode.Usagef("--preview must be between 1 and 200 lines")
 	}
 	return nil
 }
@@ -348,6 +355,7 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		ApplyWindow:     applyWindow,
 		MaxBytes:        cfg.File.Sync.MaxFileBytes,
 		LineEndings:     f.lineEndings,
+		Encoding:        f.encoding,
 		Conflict:        conflict,
 		CreateIfMissing: f.createMiss,
 		Once:            f.once,
@@ -357,6 +365,7 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 		Open:            f.open,
 		QR:              f.qr,
 		PrintToken:      f.printToken,
+		Preview:         f.preview,
 		JSON:            out.JSON,
 		Verbose:         g.Verbose,
 		Timeout:         g.Timeout,
@@ -690,7 +699,7 @@ func newCreateCmd(g *Globals) *cobra.Command {
 }
 
 func newJoinCmd(g *Globals) *cobra.Command {
-	var file, device, token, language, password, pin, conflict, name string
+	var file, device, token, language, password, pin, conflict, name, encoding, lineEndings string
 	var readOnly, noWrite, takeLocal, takeRemote, once bool
 	cmd := &cobra.Command{
 		Use:   "join <url|id>",
@@ -714,6 +723,14 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 			}
 			if readOnly && noWrite {
 				return exitcode.Usagef("--read-only and --no-write are mutually exclusive")
+			}
+			if _, err := syncfile.NormalizeEncoding(encoding); err != nil {
+				return err
+			}
+			switch strings.ToLower(lineEndings) {
+			case "", "auto", "lf", "crlf":
+			default:
+				return exitcode.Usagef("--line-endings must be lf, crlf, or auto")
 			}
 			cfg, err := g.Config()
 			if err != nil {
@@ -753,7 +770,8 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 				Debounce:    time.Duration(cfg.File.Sync.DebounceMS) * time.Millisecond,
 				ApplyWindow: time.Duration(cfg.File.Sync.ApplyWindowMS) * time.Millisecond,
 				MaxBytes:    cfg.File.Sync.MaxFileBytes,
-				LineEndings: "auto",
+				LineEndings: lineEndings,
+				Encoding:    encoding,
 				Conflict:    cfg.File.Sync.Conflict,
 				TakeLocal:   takeLocal,
 				TakeRemote:  takeRemote,
@@ -926,6 +944,8 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 	cmd.Flags().BoolVar(&readOnly, "read-only", false, "viewer binding")
 	cmd.Flags().StringVar(&password, "password", "", "for password-protected links (prompted if omitted)")
 	cmd.Flags().StringVar(&language, "language", "", "override detection")
+	cmd.Flags().StringVar(&encoding, "encoding", "auto", "file encoding: auto|utf-8|utf-16|utf-16le|utf-16be")
+	cmd.Flags().StringVar(&lineEndings, "line-endings", "auto", "line endings: lf|crlf|auto")
 	cmd.Flags().BoolVar(&noWrite, "no-write", false, "display-only; apply nothing to disk")
 	cmd.Flags().BoolVar(&takeLocal, "take-local", false, "on first conflict: local content wins")
 	cmd.Flags().BoolVar(&takeRemote, "take-remote", false, "on first conflict: remote content wins")

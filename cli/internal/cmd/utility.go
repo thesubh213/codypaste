@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -22,7 +21,6 @@ import (
 	"github.com/codypaste/cli/internal/client"
 	"github.com/codypaste/cli/internal/config"
 	"github.com/codypaste/cli/internal/credentials"
-	"github.com/codypaste/cli/internal/document"
 	"github.com/codypaste/cli/internal/entitlements"
 	"github.com/codypaste/cli/internal/exitcode"
 	"github.com/codypaste/cli/internal/firewall"
@@ -30,6 +28,7 @@ import (
 	"github.com/codypaste/cli/internal/identity"
 	"github.com/codypaste/cli/internal/output"
 	"github.com/codypaste/cli/internal/store"
+	"github.com/codypaste/cli/internal/syncfile"
 	"github.com/codypaste/cli/internal/update"
 	"github.com/spf13/cobra"
 )
@@ -575,6 +574,9 @@ func statusText(g *Globals, all bool, fetchPlan bool) (string, error) {
 			}
 			kv("peers", firstNonEmpty(strings.Join(peers, ", "), out.Dim("none")))
 			kv("sync", fmt.Sprintf("%s · ↑%s · pid %d", syncLabel(s.State), humanBytes(s.UpdatedBytes), s.Pid))
+			if s.SHA256 != "" {
+				kv("sha-256", s.SHA256[:16]+"…")
+			}
 			if s.URL != "" {
 				kv("link", out.Cyan(s.URL))
 			}
@@ -1125,44 +1127,46 @@ func addNetworkChecks(g *Globals, push func(name string, ok bool, detail string)
 
 func checkFile(g *Globals, path string, cfg *config.Config, push func(name string, ok bool, detail string)) {
 	path = expandPath(path)
-	info, err := os.Stat(path)
-	if err != nil {
-		push("file", false, err.Error())
-		return
-	}
 	limit := int64(config.DefaultMaxBytes)
 	if cfg != nil {
 		limit = cfg.File.Sync.MaxFileBytes
 	}
-	if info.Size() > limit {
-		push("file size", false, fmt.Sprintf("%d bytes exceeds the %d byte limit", info.Size(), limit))
-	} else {
-		push("file size", true, fmt.Sprintf("%d / %d bytes", info.Size(), limit))
+	d := syncfile.Describe(path, "auto", "auto", limit)
+	d.Language = detectLanguage(path)
+	if d.Missing {
+		push("file", false, d.Error)
+		return
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		push("file writable", false, err.Error())
+	if d.OverLimit {
+		push("file size", false, fmt.Sprintf("%d bytes exceeds the %d byte limit", d.Bytes, d.LimitBytes))
 	} else {
-		f.Close()
+		push("file size", true, fmt.Sprintf("%d / %d bytes", d.Bytes, d.LimitBytes))
+	}
+	if d.Writable {
 		push("file writable", true, filepath.Dir(path))
-	}
-	raw, err := fsutil.ReadFileLimit(path, limit)
-	if err != nil {
-		push("file readable", false, err.Error())
-		return
-	}
-	if bytes.IndexByte(raw, 0) >= 0 {
-		push("encoding", false, "file contains NUL bytes (binary); the CLI edits text files only")
-		return
-	}
-	valid, utf16 := document.IsValidUTF8(raw)
-	if utf16 {
-		push("encoding", false, "file looks like UTF-16; convert to UTF-8")
-	} else if !valid {
-		push("encoding", false, "file is not valid UTF-8")
 	} else {
-		push("encoding", true, "utf-8")
+		push("file writable", false, "cannot open for writing")
 	}
+	if d.Binary != "" {
+		push("encoding", false, d.Binary+" (binary); the CLI edits text files only")
+		return
+	}
+	if d.Error != "" {
+		push("file readable", false, d.Error)
+		push("encoding", false, d.Error)
+		return
+	}
+	detail := d.Encoding
+	parts := []string{detail}
+	if d.ByteOrder != "" {
+		parts = append(parts, "byte order "+strings.ToUpper(d.ByteOrder))
+	}
+	if d.BOM {
+		parts = append(parts, "BOM")
+	}
+	parts = append(parts, "line endings "+d.LineEnding)
+	parts = append(parts, d.Language)
+	push("encoding", true, strings.Join(parts, " · "))
 }
 
 func newUpdateCmd(g *Globals) *cobra.Command {

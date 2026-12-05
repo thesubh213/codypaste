@@ -74,6 +74,7 @@ func runWatchHost(parent context.Context, g *Globals, matches []string, root str
 			ApplyWindow: time.Duration(cfg.File.Sync.ApplyWindowMS) * time.Millisecond,
 			MaxBytes:    cfg.File.Sync.MaxFileBytes,
 			LineEndings: "auto",
+			Encoding:    "auto",
 			OnLocalUpdate: func(update []byte) {
 				mu.Lock()
 				s := srv
