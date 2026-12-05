@@ -11,6 +11,9 @@ on:
 
 permissions:
   contents: write
+  # Supply-chain evidence: write signed build provenance for every artifact.
+  id-token: write
+  attestations: write
 
 jobs:
   release:
@@ -37,6 +40,18 @@ jobs:
       - name: build artifacts
         run: bash ./scripts/release.sh "$TAG"
 
+      - name: verify the SBOM parses
+        run: python3 -c "import json; json.load(open('dist/sbom.spdx.json'))"
+
+      - name: attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            cli/dist/codypaste_*
+            cli/dist/checksums.txt
+            cli/dist/latest.json
+            cli/dist/sbom.spdx.json
+
       - name: publish release
         working-directory: .
         env:
@@ -51,3 +66,21 @@ jobs:
               --generate-notes \
               --verify-tag
           fi
+
+      - name: refresh package manifests
+        working-directory: .
+        run: |
+          bash dist/update-manifests.sh "$TAG" cli/dist/checksums.txt
+          git diff --stat dist/
+
+      - name: attach manifests to the release
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "$TAG" \
+            dist/homebrew/codypaste.rb \
+            dist/scoop/codypaste.json \
+            dist/winget/*.yaml \
+            --clobber

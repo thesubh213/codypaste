@@ -1,0 +1,17 @@
+PackageIdentifier: CodyPaste.CLI
+PackageVersion: 1.0.4
+Installers:
+  - Architecture: x64
+    InstallerType: portable
+    InstallerUrl: https://github.com/thesubh213/codypaste/releases/download/v1.0.4/codypaste_windows_amd64.exe
+    InstallerSha256: REPLACE_WITH_SHA256_WINDOWS_AMD64
+    Commands:
+      - codypaste
+  - Architecture: arm64
+    InstallerType: portable
+    InstallerUrl: https://github.com/thesubh213/codypaste/releases/download/v1.0.4/codypaste_windows_arm64.exe
+    InstallerSha256: REPLACE_WITH_SHA256_WINDOWS_ARM64
+    Commands:
+      - codypaste
+ManifestType: installer
+ManifestVersion: 1.6.0

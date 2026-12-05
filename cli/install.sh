@@ -33,7 +33,7 @@ fi
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case "$os" in
   linux) ;;
-  darwin) echo "error: macOS binaries are not published in v1.0; build from source with 'cd cli && make build'" >&2; exit 1 ;;
+  darwin) ;;
   mingw*|msys*|cygwin*) echo "error: on Windows run install.ps1 in PowerShell" >&2; exit 1 ;;
   *) echo "error: unsupported OS $os; on Windows use install.ps1" >&2; exit 1 ;;
 esac
@@ -45,6 +45,10 @@ case "$arch" in
   armv6l|armv7l|armv8l) arch=arm ;;
   *) echo "error: unsupported architecture $arch" >&2; exit 1 ;;
 esac
+if [ "$os" = "darwin" ] && [ "$arch" = "arm" ]; then
+  echo "error: macOS armv7 is not a supported target; use arm64" >&2
+  exit 1
+fi
 
 tag="${CODYPASTE_VERSION:-}"
 if [ -z "$tag" ]; then
@@ -100,6 +104,11 @@ fi
 mkdir -p "$INSTALL_DIR"
 chmod +x "$tmpdir/$name"
 mv "$tmpdir/$name" "$INSTALL_DIR/codypaste"
+if [ "$os" = "darwin" ]; then
+  # The binaries are unsigned; clear the quarantine flag so Gatekeeper does not
+  # refuse a file downloaded by the shell.
+  xattr -d com.apple.quarantine "$INSTALL_DIR/codypaste" 2>/dev/null || true
+fi
 echo "installed $INSTALL_DIR/codypaste ($tag)"
 "$INSTALL_DIR/codypaste" version
 case ":$PATH:" in
