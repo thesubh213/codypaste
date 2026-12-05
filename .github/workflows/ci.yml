@@ -66,6 +66,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
+          # Track the toolchain the release is built with so the scan covers the
+          # same standard library that ships in the binaries.
           go-version-file: cli/go.mod
           cache-dependency-path: cli/go.sum
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
