@@ -32,6 +32,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: cli/go.mod
+          # Build the release on the newest patch of the pinned minor version so
+          # the shipped binary carries the latest standard-library security
+          # fixes. go.mod states the minor version; this resolves the patch.
+          check-latest: true
           cache-dependency-path: cli/go.sum
 
       - name: tests

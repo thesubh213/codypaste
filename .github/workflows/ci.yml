@@ -30,6 +30,10 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: cli/go.mod
+          # Resolve to the newest patch release of the pinned minor version, so
+          # the build picks up standard-library security fixes without editing
+          # go.mod every time Go ships one.
+          check-latest: true
           cache-dependency-path: cli/go.sum
 
       - name: go vet
@@ -69,5 +73,6 @@ jobs:
           # Track the toolchain the release is built with so the scan covers the
           # same standard library that ships in the binaries.
           go-version-file: cli/go.mod
+          check-latest: true
           cache-dependency-path: cli/go.sum
       - run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
