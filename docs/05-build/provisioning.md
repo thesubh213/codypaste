@@ -6,6 +6,11 @@
 
 Everything you must create, sign up for, and copy before CodyPaste can run in production — plus the console path for each, the cost-optimized choice, and the traps that turn a $45/month plan into $400.
 
+> **Implemented website:** the marketing site at `https://codypaste.link` and its
+> Oracle Cloud + Cloudflare setup are maintained privately, outside this repository.
+> This document remains the
+> provisioning plan for the hosted application and CLI infrastructure.
+
 > **Cost-optimized principle:** Nothing in Phase 0–2 costs money except a domain. Every provider below has a free tier that covers public beta. You buy nothing until a dashboard proves you need it ([§ 10](#10-what-not-to-buy-yet)).
 >
 > **UI caveat:** Provider consoles move controls frequently. Each step gives the current path *and* what to search for if the label has moved. Treat the path as a hint, the key name as the contract.

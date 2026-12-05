@@ -7,6 +7,11 @@
 
 How CodyPaste is built, shipped, backed up, and recovered. This is an operator document: if a step here is not reproducible by someone who has never deployed it, the document is wrong.
 
+> **Implemented website:** the marketing site at `https://codypaste.link` is deployed to
+> **Oracle Cloud + Cloudflare** and maintained privately, outside this repository. The
+> application topology below remains the target
+> for the hosted API, database, and editor.
+
 ## 1. Environments
 
 | Environment | Purpose | Data | URL | Deploy |

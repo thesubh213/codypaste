@@ -4,6 +4,68 @@ All notable changes to CodyPaste are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `codypaste inspect <file>`: reports the encoding, byte order, BOM, line
+  endings, final newline, size against the cap, language, mode, line count, and
+  SHA-256 of the canonical text, and names binary formats. `doctor --fs` uses the
+  same engine, so its answer cannot disagree with a real binding.
+- `codypaste convert <file> --to utf-8|utf-16le|utf-16be`: atomic re-encoding
+  with `--bom`, `--line-endings`, `--out`, and `--dry-run`; mode is preserved.
+- Content fingerprints: `status --json` and the room page carry a SHA-256 of the
+  synced text so peers can verify they hold the same file without sending it.
+- Conflicts now print a unified diff before asking `--take-local` /
+  `--take-remote`, so the choice is informed instead of binary.
+- `watch` honors `.codypasteignore`, skips generated directories
+  (`node_modules`, `.git`, `dist`, `build`, `vendor`, `__pycache__`, …) and
+  binary files by default, and `--strict` fails on a binary instead of skipping
+  it. `--include-ignored` disables the defaults.
+- `export --format markdown|html` alongside zip and JSON. The HTML export is one
+  self-contained file with no scripts.
+- `codypaste host pin|extend|rename|stop|info`: rotate the room PIN, push the
+  auto-stop deadline, rename the room, stop the session, or summarize it, over
+  the existing loopback control endpoint.
+- The relay join page is now a real client: a per-file table (name, language,
+  size, lines, fingerprint, command), PIN-gated `GET /download` that serves the
+  bound file in its original encoding, `GET /preview` for the first lines,
+  a live members list (`GET /members`), room chat over the existing chat
+  protocol (`POST /chat`, `GET /chat/messages`), and a print-only room card
+  with the code and QR but never the PIN.
+- `serve`/`connect` accept `--preview N` to print the first N lines in the host
+  banner.
+- macOS binaries (`darwin/amd64`, `darwin/arm64`, unsigned) complete the desktop
+  story; the installer clears the quarantine flag and `latest.json` carries the
+  Gatekeeper note.
+- Optional package-manager manifests in `dist/`: Homebrew formula, Scoop
+  manifest, and winget manifests, plus `dist/update-manifests.sh` to fill their
+  versions and hashes from a published `checksums.txt`.
+- Every release artifact is now covered by GitHub build provenance
+  (`actions/attest-build-provenance`) alongside the existing SHA-256 checksums,
+  Ed25519 signature, and SPDX SBOM.
+- CLI file support: UTF-16 LE/BE text now syncs with byte-order, BOM, line-ending,
+  and emoji round-trip. `--encoding` accepts `auto` (default), `utf-8`, `utf-16`,
+  `utf-16le`, and `utf-16be`; ASCII-heavy BOM-less UTF-16 is detected. Binary
+  refusals now name the detected format (PNG, PDF, ZIP, executable, …) and point
+  at display mode.
+- Language detection covers more project files (PowerShell, batch, Dockerfile,
+  Makefile, CMake, Lua, Dart, Elixir, HCL, Vue/Svelte/Astro, Zig, and others).
+- The browser join page now states the text-only file rule; Portuguese and
+  Chinese catalogs are complete for every join-page string instead of falling
+  back to English. A catalog test enforces that every shipped language has every
+  page key.
+
+### Changed
+
+- `host extend` can only ever push the auto-stop deadline out: the duration is
+  measured from the later of now and the current deadline, so a short extension
+  no longer shortens a long session.
+- The browser join page now uses the same visual language as the website
+  (warm-paper/ink palette, signal-orange brand mark, square panels, serif
+  headings, mono labels, dark code blocks, light/dark support) while keeping its
+  CSP, PIN gate, i18n, QR, live polling, and zero-third-party-asset behavior.
+
 ## [1.0.4] — 2026-11-30
 
 ### Fixed

@@ -235,8 +235,10 @@ codypaste join http://192.168.1.42:7331 --pin 4821 --file .\lesson.py --take-rem
 - The CRDT merge is line/character based, not whole-file replacement.
 - Line endings: `sync` treats the document as LF; a CRLF file is written back
   as CRLF. BOM, final-newline presence, and POSIX mode are preserved.
-- Only **UTF-8 text** is supported. Binary, UTF-16, and files over the size
-  limit are refused with exit 7. Default max size is **2 MiB**.
+- **UTF-8 and UTF-16 LE/BE text** are supported. UTF-16 with a BOM is detected
+  automatically; BOM-less ASCII UTF-16 is detected too. Pass `--encoding
+  utf-16le` or `utf-16be` when a file is ambiguous. Binary files and files over
+  the size limit are refused with exit 7; default max size is **2 MiB**.
 - Symlinks are resolved by default (`--follow-symlinks=true`).
 
 ### 3.5 Watch the room
@@ -701,10 +703,11 @@ wait it out or restart the host process (the lockout is in-memory).
 
 ### Exit 7 — constraint (encoding/size)
 
-Only UTF-8 text is supported. Binary, UTF-16, and files over
-`sync.max_file_bytes` (2 MiB default) are refused. The error names the reason.
-Raise the limit only if your plan allows it; do not use the CLI for binary
-assets.
+The file is not UTF-8 or UTF-16 text, or it is over `sync.max_file_bytes`
+(2 MiB default). The error names the reason. For UTF-16, `--encoding auto` is
+the default; force `utf-16le`/`utf-16be` for an ambiguous file, or convert it
+to UTF-8. Binary assets are out of scope. Raise the limit only if your plan
+allows it.
 
 ### Exit 9 — premium required
 

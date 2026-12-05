@@ -262,7 +262,7 @@ The CLI binds a local file to a live session so developers keep their own editor
 | FR-CLI-09 | A local save MUST be transmitted as a differential edit, not a whole-file replacement. | P0 | Concurrent remote edit is not reverted by a stale save |
 | FR-CLI-10 | The CLI MUST reconnect indefinitely with backoff and merge offline edits. | P1 | 10-min offline; zero duplication, zero loss |
 | FR-CLI-11 | Files larger than the limit MUST be refused with a clear error, never truncated. | P0 | 2 MB accepted; 2 MB + 1 byte exits 7 |
-| FR-CLI-12 | Non-UTF-8 and binary files MUST be refused with an actionable message. | P1 | NUL-byte file exits 7 and suggests display mode |
+| FR-CLI-12 | UTF-8 and UTF-16 LE/BE text MUST sync; binary files MUST be refused with a named-format, actionable message. | P1 | UTF-16 round-trips byte-identically; a PNG exits 7 and suggests display mode |
 | FR-CLI-13 | `--json` MUST emit a versioned, stable schema on stdout with logs on stderr. | P1 | Snapshot test; no ANSI, no prompts when not a TTY |
 | FR-CLI-14 | Exit codes MUST be stable and documented. | P1 | Script branches on codes, not text ([spec § 9](../06-cli/spec.md#9-exit-codes)) |
 | FR-CLI-15 | The CLI MUST respect `NO_COLOR`, `TERM=dumb`, and non-TTY output. | P1 | No escape sequences in piped output |
