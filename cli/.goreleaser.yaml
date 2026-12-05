@@ -29,6 +29,7 @@ builds:
     goos:
       - linux
       - windows
+      - darwin
     goarch:
       - amd64
       - arm64
@@ -37,6 +38,8 @@ builds:
       - "7"
     ignore:
       - goos: windows
+        goarch: arm
+      - goos: darwin
         goarch: arm
 
 archives:

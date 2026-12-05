@@ -26,10 +26,11 @@ RELEASE_BASE="${RELEASE_BASE:-https://github.com/thesubh213/codypaste/releases/d
 rm -rf "$OUT"
 mkdir -p "$OUT"
 
-# Linux and Windows are the v1.0 release targets. macOS binaries can be added
-# once they are built and smoke-tested on a Mac. Each entry is os/arch, so the
-# loop stays one word per target under POSIX sh.
-TARGETS="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64"
+# Linux, Windows, and macOS are the release targets. The macOS binaries are
+# unsigned (see the Gatekeeper note in latest.json and the README) because a
+# paid Apple Developer certificate is out of scope for a free, self-hosted tool.
+# Each entry is os/arch, so the loop stays one word per target under POSIX sh.
+TARGETS="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64"
 
 LDFLAGS="-s -w -X github.com/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/codypaste/cli/internal/buildinfo.Date=${DATE}"
 
@@ -90,6 +91,9 @@ echo "latest.json"
   else
     echo "  \"signatureUrl\": \"\","
   fi
+  echo "  \"notes\": {"
+  echo "    \"darwin\": \"Unsigned. Right-click the binary, choose Open, or run: xattr -d com.apple.quarantine codypaste\""
+  echo "  },"
   echo "  \"platforms\": {"
   first=1
   for target in $TARGETS; do

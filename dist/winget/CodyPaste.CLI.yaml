@@ -1,0 +1,9 @@
+# Winget manifests for CodyPaste. Copy this directory into a
+# microsoft/winget-pkgs pull request under manifests/c/CodyPaste/CLI/<version>/.
+# scripts/update-manifests.sh fills the versions and SHA-256 values from the
+# published release.
+PackageIdentifier: CodyPaste.CLI
+PackageVersion: 1.0.6-test
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.6.0

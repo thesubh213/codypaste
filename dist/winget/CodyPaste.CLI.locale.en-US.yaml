@@ -1,0 +1,24 @@
+PackageIdentifier: CodyPaste.CLI
+PackageVersion: 1.0.6-test
+PackageLocale: en-US
+Publisher: CodyPaste
+PublisherUrl: https://codypaste.link
+PublisherSupportUrl: https://github.com/thesubh213/codypaste/discussions
+Author: CodyPaste contributors
+PackageName: CodyPaste
+PackageUrl: https://codypaste.link
+License: AGPL-3.0-only
+LicenseUrl: https://github.com/thesubh213/codypaste/blob/main/LICENSE
+ShortDescription: Bind a real file to a live collaborative session over the local network.
+Description: CodyPaste syncs a real text file between editors over the network you already have. One static binary, six-character room codes, no account, and no cloud round-trip.
+Moniker: codypaste
+Tags:
+  - collaboration
+  - editor
+  - lan
+  - p2p
+  - sync
+  - cli
+ReleaseNotesUrl: https://codypaste.link/changelog
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0
