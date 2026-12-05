@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/codypaste/cli/internal/document"
@@ -43,6 +45,10 @@ type Encoding struct {
 	LineEnding string
 	// BOM records whether the file started with a UTF-8 BOM.
 	BOM bool
+	// UTF16 is "", "le", or "be" for a UTF-16 source file.
+	UTF16 string
+	// UTF16BOM records whether the UTF-16 file carried a byte-order mark.
+	UTF16BOM bool
 	// Normalize converts CRLF to LF in the document and back on write. It is
 	// false for mixed-ending files so those round-trip byte-identically.
 	Normalize bool
@@ -57,6 +63,7 @@ type Options struct {
 	ApplyWindow time.Duration
 	MaxBytes    int64
 	LineEndings string // auto | lf | crlf
+	Encoding    string // auto | utf-8 | utf-16 | utf-16le | utf-16be
 
 	// OnLocalUpdate receives differential updates for local disk changes.
 	OnLocalUpdate func(update []byte)
@@ -116,6 +123,9 @@ func New(opts Options) *Bridge {
 	if opts.MaxBytes <= 0 {
 		opts.MaxBytes = 2 * 1024 * 1024
 	}
+	if opts.Encoding == "" {
+		opts.Encoding = EncodingAuto
+	}
 	return &Bridge{opts: opts, state: Clean, wake: make(chan struct{}, 1)}
 }
 
@@ -126,7 +136,7 @@ func (b *Bridge) Open() error {
 	if err != nil {
 		return err
 	}
-	text, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.MaxBytes)
+	text, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.Encoding, b.opts.MaxBytes)
 	if err != nil {
 		return err
 	}
@@ -150,7 +160,7 @@ func (b *Bridge) OpenEmpty() error {
 	if err != nil {
 		return err
 	}
-	text, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.MaxBytes)
+	text, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.Encoding, b.opts.MaxBytes)
 	if err != nil {
 		return err
 	}
@@ -176,7 +186,7 @@ func (b *Bridge) OpenRecovered() error {
 	if err != nil {
 		return err
 	}
-	_, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.MaxBytes)
+	_, enc, err := Inspect(raw, b.opts.LineEndings, b.opts.Encoding, b.opts.MaxBytes)
 	if err != nil {
 		return err
 	}
@@ -272,12 +282,26 @@ type Stats struct {
 	PendingChanges int    `json:"pendingChanges"`
 	Applying       bool   `json:"applying"`
 	Path           string `json:"path"`
+	// SHA256 fingerprints the canonical synced text so peers can verify they
+	// hold the same file without comparing bodies.
+	SHA256      string `json:"sha256,omitempty"`
+	Encoding    string `json:"encoding,omitempty"`
+	LineEndings string `json:"lineEndings,omitempty"`
 }
 
 // Stats returns counters for status output.
 func (b *Bridge) Stats() Stats {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	enc := b.enc
+	name := "utf-8"
+	if enc.UTF16 != "" {
+		name = "utf-16" + enc.UTF16
+	}
+	lineEndings := enc.LineEnding
+	if lineEndings == "" {
+		lineEndings = "lf"
+	}
 	return Stats{
 		State:          b.state,
 		BaselineBytes:  len(b.lastSync),
@@ -285,6 +309,9 @@ func (b *Bridge) Stats() Stats {
 		PendingChanges: len(b.pending),
 		Applying:       time.Now().Before(b.applyingUntil),
 		Path:           b.opts.Path,
+		SHA256:         Fingerprint(b.lastSync),
+		Encoding:       name,
+		LineEndings:    lineEndings,
 	}
 }
 
@@ -496,7 +523,7 @@ func (b *Bridge) HandleDiskChange() error {
 		}
 		return err
 	}
-	text, _, err := Inspect(raw, b.opts.LineEndings, b.opts.MaxBytes)
+	text, _, err := Inspect(raw, b.opts.LineEndings, b.opts.Encoding, b.opts.MaxBytes)
 	if err != nil {
 		return err
 	}
@@ -866,28 +893,53 @@ func (o Options) verbose(format string, args ...any) {
 
 // ------- encoding -------
 
-// Inspect validates a file and converts it to canonical document text.
-func Inspect(raw []byte, lineEndings string, max int64) (string, Encoding, error) {
+// Canonical encoding names accepted by --encoding.
+const (
+	EncodingAuto    = "auto"
+	EncodingUTF8    = "utf-8"
+	EncodingUTF16   = "utf-16"
+	EncodingUTF16LE = "utf-16le"
+	EncodingUTF16BE = "utf-16be"
+)
+
+// NormalizeEncoding validates an encoding name and returns its canonical form.
+func NormalizeEncoding(name string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", EncodingAuto:
+		return EncodingAuto, nil
+	case "utf-8", "utf8":
+		return EncodingUTF8, nil
+	case "utf-16", "utf16":
+		return EncodingUTF16, nil
+	case "utf-16le", "utf16le":
+		return EncodingUTF16LE, nil
+	case "utf-16be", "utf16be":
+		return EncodingUTF16BE, nil
+	default:
+		return "", exitcode.Constraintf(
+			"unsupported encoding %q; use auto, utf-8, utf-16, utf-16le, or utf-16be", name)
+	}
+}
+
+// Inspect validates a file and converts it to canonical UTF-8 document text.
+//
+// UTF-8 (with or without a BOM) and UTF-16 LE/BE (with a BOM, or BOM-less
+// ASCII-heavy text detected automatically) are accepted. Binary and UTF-32
+// files are refused with a named format and an actionable next step.
+func Inspect(raw []byte, lineEndings, encoding string, max int64) (string, Encoding, error) {
 	if int64(len(raw)) > max {
 		return "", Encoding{}, exitcode.Constraintf("file is %d bytes, limit is %d; refusing to truncate", len(raw), max)
 	}
-	if bytes.IndexByte(raw, 0) >= 0 {
-		return "", Encoding{}, exitcode.Constraintf("file contains NUL bytes (binary?); use display mode (`join` without --file)")
+	mode, err := NormalizeEncoding(encoding)
+	if err != nil {
+		return "", Encoding{}, err
 	}
-	valid, isUTF16 := document.IsValidUTF8(raw)
-	if isUTF16 {
-		return "", Encoding{}, exitcode.Constraintf("file looks like UTF-16; convert it to UTF-8 first")
+	text, enc, err := decodeToUTF8(raw, mode)
+	if err != nil {
+		return "", Encoding{}, err
 	}
-	if !valid {
-		return "", Encoding{}, exitcode.Constraintf("file is not valid UTF-8; only UTF-8 is supported in v1")
-	}
-	enc := Encoding{}
-	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
-		enc.BOM = true
-		raw = raw[3:]
-	}
-	crlf := bytes.Count(raw, []byte("\r\n"))
-	lf := bytes.Count(raw, []byte("\n")) - crlf
+	crlf := bytes.Count([]byte(text), []byte("\r\n"))
+	lf := bytes.Count([]byte(text), []byte("\n")) - crlf
 	switch lineEndings {
 	case "crlf":
 		enc.LineEnding, enc.Normalize = "crlf", true
@@ -900,17 +952,169 @@ func Inspect(raw []byte, lineEndings string, max int64) (string, Encoding, error
 			enc.LineEnding, enc.Normalize = "lf", false
 		}
 	}
-	text := string(raw)
 	if enc.Normalize {
 		text = strings.ReplaceAll(text, "\r\n", "\n")
 	}
 	if int64(len(text)) > max {
-		return "", Encoding{}, exitcode.Constraintf("file is %d bytes after normalization, limit is %d", len(text), max)
+		return "", Encoding{}, exitcode.Constraintf("file expands to %d bytes of text, limit is %d", len(text), max)
 	}
 	if !utf8.ValidString(text) {
-		return "", Encoding{}, exitcode.Constraintf("file is not valid UTF-8")
+		return "", Encoding{}, exitcode.Constraintf("file is not valid UTF-8 or UTF-16 text")
 	}
 	return text, enc, nil
+}
+
+func decodeToUTF8(raw []byte, mode string) (string, Encoding, error) {
+	enc := Encoding{}
+	if bytes.HasPrefix(raw, []byte{0x00, 0x00, 0xFE, 0xFF}) || bytes.HasPrefix(raw, []byte{0xFF, 0xFE, 0x00, 0x00}) {
+		return "", enc, exitcode.Constraintf("file looks like UTF-32; save it as UTF-8 or UTF-16 first")
+	}
+
+	order := ""
+	bom := false
+	body := raw
+	switch {
+	case bytes.HasPrefix(raw, []byte{0xFF, 0xFE}):
+		order, bom, body = "le", true, raw[2:]
+	case bytes.HasPrefix(raw, []byte{0xFE, 0xFF}):
+		order, bom, body = "be", true, raw[2:]
+	}
+	detected := ""
+	if order == "" {
+		detected = detectBOMLessUTF16(raw)
+	}
+
+	switch mode {
+	case EncodingUTF8:
+		if order != "" {
+			return "", enc, exitcode.Constraintf("file is UTF-16%s, not UTF-8; pass --encoding auto or utf-16%s", strings.ToUpper(order), order)
+		}
+		if detected != "" {
+			return "", enc, exitcode.Constraintf("file looks like BOM-less UTF-16%s; pass --encoding %s or auto", strings.ToUpper(detected), "utf-16"+detected)
+		}
+	case EncodingUTF16:
+		if order == "" {
+			if detected == "" {
+				return "", enc, exitcode.Constraintf("--encoding utf-16 needs a byte-order mark; pass --encoding utf-16le or utf-16be for BOM-less files")
+			}
+			order = detected
+		}
+	case EncodingUTF16LE, EncodingUTF16BE:
+		want := strings.TrimPrefix(mode, "utf-16")
+		if order != "" && order != want {
+			return "", enc, exitcode.Constraintf("file has a UTF-16%s mark but --encoding %s was requested", strings.ToUpper(order), mode)
+		}
+		if order == "" {
+			order = want
+		}
+	case EncodingAuto:
+		if order == "" {
+			order = detected
+		}
+	default:
+		return "", enc, exitcode.Constraintf("unsupported encoding %q", mode)
+	}
+
+	if order != "" {
+		text, err := decodeUTF16(body, order)
+		if err != nil {
+			return "", enc, exitcode.Constraintf("file is not valid UTF-16%s: %v", strings.ToUpper(order), err)
+		}
+		enc.UTF16, enc.UTF16BOM = order, bom
+		return text, enc, nil
+	}
+
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return "", enc, binaryError(raw)
+	}
+	valid, utf16BOM := document.IsValidUTF8(raw)
+	if utf16BOM {
+		return "", enc, exitcode.Constraintf("file looks like UTF-16; pass --encoding auto to sync it")
+	}
+	if !valid {
+		return "", enc, exitcode.Constraintf(
+			"file is not valid UTF-8 or UTF-16 text; save it as UTF-8, or pass --encoding utf-16le/utf-16be for BOM-less UTF-16")
+	}
+	if bytes.HasPrefix(raw, []byte{0xEF, 0xBB, 0xBF}) {
+		enc.BOM = true
+		body = raw[3:]
+	}
+	return string(body), enc, nil
+}
+
+func decodeUTF16(raw []byte, order string) (string, error) {
+	if len(raw)%2 != 0 {
+		return "", fmt.Errorf("odd byte length")
+	}
+	var bo binary.ByteOrder = binary.LittleEndian
+	if order == "be" {
+		bo = binary.BigEndian
+	}
+	units := make([]uint16, len(raw)/2)
+	for i := range units {
+		units[i] = bo.Uint16(raw[i*2:])
+	}
+	for i := 0; i < len(units); i++ {
+		u := units[i]
+		switch {
+		case u >= 0xD800 && u <= 0xDBFF:
+			if i+1 >= len(units) || units[i+1] < 0xDC00 || units[i+1] > 0xDFFF {
+				return "", fmt.Errorf("unpaired high surrogate at unit %d", i)
+			}
+			i++
+		case u >= 0xDC00 && u <= 0xDFFF:
+			return "", fmt.Errorf("unpaired low surrogate at unit %d", i)
+		}
+	}
+	return string(utf16.Decode(units)), nil
+}
+
+// detectBOMLessUTF16 recognises ASCII-heavy UTF-16 without a byte-order mark:
+// one byte of every pair is NUL and the other side is printable text.
+func detectBOMLessUTF16(raw []byte) string {
+	if len(raw) < 4 {
+		return ""
+	}
+	if len(raw) > 4096 {
+		raw = raw[:4096]
+	}
+	if len(raw)%2 != 0 {
+		raw = raw[:len(raw)-1]
+	}
+	pairs := len(raw) / 2
+	if pairs == 0 {
+		return ""
+	}
+	var zeroEven, zeroOdd, textEven, textOdd int
+	for i := 0; i < pairs; i++ {
+		even, odd := raw[i*2], raw[i*2+1]
+		if even == 0 {
+			zeroEven++
+		} else if isTextByte(even) {
+			textEven++
+		}
+		if odd == 0 {
+			zeroOdd++
+		} else if isTextByte(odd) {
+			textOdd++
+		}
+	}
+	// Little-endian: the text byte comes first, the NUL second.
+	if ratioAtLeast(zeroOdd, pairs, 60) && ratioAtLeast(textEven, pairs-zeroEven, 90) {
+		return "le"
+	}
+	if ratioAtLeast(zeroEven, pairs, 60) && ratioAtLeast(textOdd, pairs-zeroOdd, 90) {
+		return "be"
+	}
+	return ""
+}
+
+func isTextByte(b byte) bool {
+	return b == '\t' || b == '\n' || b == '\r' || (b >= 0x20 && b < 0x7F)
+}
+
+func ratioAtLeast(n, total, percent int) bool {
+	return total > 0 && n*100 >= total*percent
 }
 
 // Encode converts canonical text back to file bytes.
@@ -921,11 +1125,331 @@ func Encode(text string, enc Encoding) []byte {
 			text = strings.ReplaceAll(text, "\n", "\r\n")
 		}
 	}
+	if enc.UTF16 != "" {
+		var bo binary.ByteOrder = binary.LittleEndian
+		if enc.UTF16 == "be" {
+			bo = binary.BigEndian
+		}
+		units := utf16.Encode([]rune(text))
+		out := make([]byte, 0, len(units)*2+2)
+		if enc.UTF16BOM {
+			if enc.UTF16 == "be" {
+				out = append(out, 0xFE, 0xFF)
+			} else {
+				out = append(out, 0xFF, 0xFE)
+			}
+		}
+		var pair [2]byte
+		for _, u := range units {
+			bo.PutUint16(pair[:], u)
+			out = append(out, pair[0], pair[1])
+		}
+		return out
+	}
 	out := []byte(text)
 	if enc.BOM {
 		out = append([]byte{0xEF, 0xBB, 0xBF}, out...)
 	}
 	return out
+}
+
+// Fingerprint is the SHA-256 of text as hex. Peers compare it to confirm they
+// are editing byte-identical canonical text; it never reveals content.
+func Fingerprint(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return fmt.Sprintf("%x", sum)
+}
+
+// Description is the full, human-readable result of inspecting a file.
+type Description struct {
+	Path         string `json:"path"`
+	Bytes        int64  `json:"bytes"`
+	LimitBytes   int64  `json:"limitBytes"`
+	OverLimit    bool   `json:"overLimit"`
+	Encoding     string `json:"encoding"`
+	ByteOrder    string `json:"byteOrder"` // "le" | "be" | ""
+	BOM          bool   `json:"bom"`
+	UTF16BOM     bool   `json:"utf16bom"`
+	LineEnding   string `json:"lineEnding"` // lf | crlf | mixed
+	FinalNewline bool   `json:"finalNewline"`
+	Language     string `json:"language,omitempty"`
+	Lines        int64  `json:"lines"`
+	TextBytes    int64  `json:"textBytes"`
+	SHA256       string `json:"sha256"`
+	Mode         string `json:"mode"`
+	// Binary names the detected format when the file cannot be synced.
+	Binary string `json:"binary,omitempty"`
+	// Writable reports whether the file can be opened for writing.
+	Writable bool `json:"writable"`
+	// Error carries the reason a binary or unreadable file was refused.
+	Error string `json:"error,omitempty"`
+	// Missing reports that the path does not exist (stat failed).
+	Missing bool `json:"missing,omitempty"`
+}
+
+// Describe inspects a file without opening a bridge. It reports everything
+// `codypaste inspect` prints and `doctor --fs` checks, using the same decoding
+// path as a live session so the answer cannot disagree with a real bind.
+func Describe(path string, lineEndings, encoding string, max int64) Description {
+	d := Description{Path: path, LimitBytes: max}
+	info, err := os.Stat(path)
+	if err != nil {
+		d.Missing = true
+		d.Error = err.Error()
+		return d
+	}
+	d.Mode = info.Mode().Perm().String()
+	if max <= 0 {
+		max = 2 * 1024 * 1024
+		d.LimitBytes = max
+	}
+	d.Bytes = info.Size()
+	d.OverLimit = d.Bytes > max
+	if d.OverLimit {
+		d.Error = fmt.Sprintf("file is %d bytes, limit is %d", d.Bytes, max)
+		return d
+	}
+	if f, oerr := os.OpenFile(path, os.O_WRONLY, 0); oerr == nil {
+		d.Writable = true
+		f.Close()
+	}
+	raw, err := fsutil.ReadFileLimit(path, max)
+	if err != nil {
+		d.Error = err.Error()
+		return d
+	}
+	d.Bytes = int64(len(raw))
+	d.SHA256 = Fingerprint(string(raw))
+	if kind := binaryKind(raw); kind != "" {
+		d.Binary = kind
+		d.Encoding = "binary"
+		d.Error = binaryError(raw).Error()
+		return d
+	}
+	text, enc, err := Inspect(raw, lineEndings, encoding, max)
+	if err != nil {
+		if strings.Contains(err.Error(), "UTF-32") {
+			d.Encoding = "utf-32"
+		} else if strings.Contains(err.Error(), "UTF-16") {
+			d.Encoding = "utf-16"
+			if strings.Contains(err.Error(), "LE") {
+				d.ByteOrder = "le"
+			} else if strings.Contains(err.Error(), "BE") {
+				d.ByteOrder = "be"
+			}
+		} else if bytes.IndexByte(raw, 0) >= 0 {
+			d.Encoding = "binary"
+		} else {
+			d.Encoding = "unknown"
+		}
+		d.Error = err.Error()
+		return d
+	}
+	d.TextBytes = int64(len(text))
+	d.SHA256 = Fingerprint(text)
+	d.Encoding = "utf-8"
+	d.ByteOrder = ""
+	if enc.UTF16 != "" {
+		d.Encoding = "utf-16" + enc.UTF16
+		d.ByteOrder = enc.UTF16
+	}
+	d.BOM = enc.BOM || (enc.UTF16 != "" && enc.UTF16BOM)
+	d.UTF16BOM = enc.UTF16BOM
+	d.LineEnding = enc.LineEnding
+	if d.LineEnding == "" {
+		d.LineEnding = "lf"
+	}
+	d.FinalNewline = strings.HasSuffix(text, "\n")
+	d.Lines = int64(strings.Count(text, "\n"))
+	if d.Lines == 0 && text != "" {
+		d.Lines = 1
+	}
+	return d
+}
+
+// DetectLineEndings reports whether text uses LF, CRLF, or a mix.
+func DetectLineEndings(text string) string {
+	crlf := strings.Count(text, "\r\n")
+	lf := strings.Count(text, "\n") - crlf
+	switch {
+	case crlf > 0 && lf > 0:
+		return "mixed"
+	case crlf > 0:
+		return "crlf"
+	default:
+		return "lf"
+	}
+}
+
+// Convert reads path in its current encoding and writes it to dest in the
+// requested encoding, preserving mode and CRLF/BOM choices when requested.
+// With dryRun it reports what would change without touching the filesystem.
+type ConvertOptions struct {
+	Path        string
+	Dest        string
+	To          string // utf-8 | utf-16le | utf-16be
+	BOM         string // auto | on | off
+	LineEndings string // auto | lf | crlf
+	DryRun      bool
+	MaxBytes    int64
+}
+
+// ConvertResult is the outcome of a conversion.
+type ConvertResult struct {
+	Source       Description `json:"source"`
+	Dest         string      `json:"dest"`
+	DestEncoding string      `json:"destEncoding"`
+	DestBytes    int64       `json:"destBytes"`
+	DestSHA256   string      `json:"destSha256"`
+	DryRun       bool        `json:"dryRun"`
+	Changed      bool        `json:"changed"`
+}
+
+// Convert re-encodes a text file. It refuses binary and oversized inputs, and
+// a dry run never writes. The write is atomic through fsutil.WriteFileAtomic.
+func Convert(opts ConvertOptions) (ConvertResult, error) {
+	max := opts.MaxBytes
+	if max <= 0 {
+		max = 2 * 1024 * 1024
+	}
+	src := Describe(opts.Path, "auto", "auto", max)
+	res := ConvertResult{Source: src, DryRun: opts.DryRun}
+	if src.Error != "" {
+		return res, exitcode.Constraintf("%s", src.Error)
+	}
+	target, err := NormalizeEncoding(opts.To)
+	if err != nil {
+		return res, err
+	}
+	if target == EncodingAuto {
+		return res, exitcode.Usagef("--to must be utf-8, utf-16le, or utf-16be")
+	}
+	raw, _, rerr := readFile(opts.Path, max)
+	if rerr != nil {
+		return res, rerr
+	}
+	text, srcEnc, ierr := Inspect(raw, opts.LineEndings, "auto", max)
+	if ierr != nil {
+		return res, ierr
+	}
+	enc := Encoding{LineEnding: srcEnc.LineEnding, Normalize: srcEnc.Normalize}
+	if opts.LineEndings == "lf" || opts.LineEndings == "crlf" {
+		enc.LineEnding, enc.Normalize = opts.LineEndings, true
+	}
+	switch target {
+	case EncodingUTF8:
+		enc.UTF16, enc.UTF16BOM = "", false
+	case EncodingUTF16LE:
+		enc.UTF16, enc.UTF16BOM = "le", true
+	case EncodingUTF16BE:
+		enc.UTF16, enc.UTF16BOM = "be", true
+	}
+	switch opts.BOM {
+	case "on":
+		enc.BOM = target == EncodingUTF8
+		if enc.UTF16 != "" {
+			enc.UTF16BOM = true
+		}
+	case "off":
+		enc.BOM = false
+		enc.UTF16BOM = false
+	}
+	out := Encode(text, enc)
+	if int64(len(out)) > max {
+		return res, exitcode.Constraintf("converted file would be %d bytes, limit is %d", len(out), max)
+	}
+	res.DestEncoding = target
+	res.DestBytes = int64(len(out))
+	res.DestSHA256 = Fingerprint(string(out))
+	res.Dest = opts.Dest
+	if opts.Dest == "" {
+		res.Dest = opts.Path
+	}
+	res.Changed = string(out) != string(raw)
+	if opts.DryRun {
+		return res, nil
+	}
+	mode := os.FileMode(0o644)
+	if info, serr := os.Stat(opts.Path); serr == nil {
+		mode = info.Mode().Perm()
+	}
+	dest := res.Dest
+	if err := fsutil.WriteFileAtomic(dest, out, mode); err != nil {
+		return res, exitcode.Refusedf("could not write %s: %v", dest, err)
+	}
+	return res, nil
+}
+
+// LooksBinary reports whether raw bytes cannot be synced as text: a known
+// binary signature, a NUL byte, or invalid UTF-8 outside the UTF-16 forms.
+func LooksBinary(raw []byte) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	if binaryKind(raw) != "" {
+		return true
+	}
+	if bytes.HasPrefix(raw, []byte{0xFF, 0xFE}) || bytes.HasPrefix(raw, []byte{0xFE, 0xFF}) {
+		return false
+	}
+	if detectBOMLessUTF16(raw) != "" {
+		return false
+	}
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return true
+	}
+	valid, _ := document.IsValidUTF8(raw)
+	return !valid
+}
+
+func binaryKind(raw []byte) string {
+	switch {
+	case bytes.HasPrefix(raw, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'}):
+		return "PNG image"
+	case bytes.HasPrefix(raw, []byte{0xFF, 0xD8, 0xFF}):
+		return "JPEG image"
+	case bytes.HasPrefix(raw, []byte("GIF87a")), bytes.HasPrefix(raw, []byte("GIF89a")):
+		return "GIF image"
+	case bytes.HasPrefix(raw, []byte("RIFF")) && len(raw) >= 12 && string(raw[8:12]) == "WEBP":
+		return "WebP image"
+	case bytes.HasPrefix(raw, []byte("BM")):
+		return "BMP image"
+	case bytes.HasPrefix(raw, []byte("II*\x00")), bytes.HasPrefix(raw, []byte("MM\x00*")):
+		return "TIFF image"
+	case bytes.HasPrefix(raw, []byte("%PDF-")):
+		return "PDF document"
+	case bytes.HasPrefix(raw, []byte("PK\x03\x04")), bytes.HasPrefix(raw, []byte("PK\x05\x06")), bytes.HasPrefix(raw, []byte("PK\x07\x08")):
+		return "ZIP archive"
+	case bytes.HasPrefix(raw, []byte{0x1F, 0x8B}):
+		return "gzip archive"
+	case bytes.HasPrefix(raw, []byte("7z\xBC\xAF\x27\x1C")):
+		return "7-Zip archive"
+	case bytes.HasPrefix(raw, []byte("Rar!\x1A\x07")):
+		return "RAR archive"
+	case bytes.HasPrefix(raw, []byte{0x7F, 'E', 'L', 'F'}):
+		return "ELF binary"
+	case bytes.HasPrefix(raw, []byte("MZ")):
+		return "Windows executable"
+	case bytes.HasPrefix(raw, []byte("SQLite format 3\x00")):
+		return "SQLite database"
+	case bytes.HasPrefix(raw, []byte{0x00, 'a', 's', 'm'}):
+		return "WebAssembly module"
+	case bytes.HasPrefix(raw, []byte("OggS")):
+		return "Ogg media"
+	case bytes.HasPrefix(raw, []byte("ID3")):
+		return "MP3 audio"
+	}
+	return ""
+}
+
+func binaryError(raw []byte) error {
+	if kind := binaryKind(raw); kind != "" {
+		return exitcode.Constraintf(
+			"file looks like a %s (binary); CodyPaste syncs text files — join without --file to view the room, or convert it to UTF-8/UTF-16",
+			kind)
+	}
+	return exitcode.Constraintf(
+		"file contains NUL bytes (binary); CodyPaste syncs text files — join without --file to view the room")
 }
 
 func readFile(path string, max int64) ([]byte, os.FileMode, error) {

@@ -64,6 +64,11 @@ func TestBindFlagsValidation(t *testing.T) {
 	if err := valid.validate(nil); err != nil {
 		t.Fatalf("valid flags rejected: %v", err)
 	}
+	for _, enc := range []string{"auto", "utf-8", "utf16", "utf-16le", "UTF-16BE"} {
+		if err := (&bindFlags{lineEndings: "auto", encoding: enc}).validate(nil); err != nil {
+			t.Fatalf("encoding %q rejected: %v", enc, err)
+		}
+	}
 	cases := []*bindFlags{
 		{pin: "12"},                    // too short
 		{pin: "12a4"},                  // not digits
@@ -83,6 +88,25 @@ func TestBindFlagsValidation(t *testing.T) {
 		if err := c.validate(nil); err == nil {
 			t.Fatalf("case %d should have failed: %+v", i, c)
 		}
+	}
+}
+
+func TestBindConfigCarriesFileEncoding(t *testing.T) {
+	g := testGlobals(t)
+	cfg, err := g.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &bindFlags{file: "notes.txt", encoding: "utf-16le", lineEndings: "crlf"}
+	sc := bindConfig(g, f, cfg, "notes.txt", "text", "offline", "S1")
+	if sc.Encoding != "utf-16le" {
+		t.Fatalf("session encoding = %q", sc.Encoding)
+	}
+	if sc.LineEndings != "crlf" {
+		t.Fatalf("session line endings = %q", sc.LineEndings)
+	}
+	if sc.MaxBytes != cfg.File.Sync.MaxFileBytes {
+		t.Fatalf("session max bytes = %d", sc.MaxBytes)
 	}
 }
 
@@ -136,6 +160,10 @@ func TestLanguageDetection(t *testing.T) {
 	cases := map[string]string{
 		"a.ts": "typescript", "a.tsx": "typescript", "a.py": "python",
 		"a.go": "go", "a.rs": "rust", "a.md": "markdown", "noext": "text",
+		"a.ps1": "powershell", "a.bat": "batch", "a.ini": "ini", "a.csv": "csv",
+		"a.proto": "protobuf", "a.vue": "vue", "a.zig": "zig", "a.tex": "latex",
+		"Dockerfile": "dockerfile", "Makefile": "makefile", "CMakeLists.txt": "cmake",
+		"a.mts": "typescript", "a.lua": "lua", "a.fish": "shell", "a.hcl": "hcl",
 	}
 	for path, want := range cases {
 		if got := detectLanguage(path); got != want {
