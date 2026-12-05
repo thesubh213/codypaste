@@ -28,6 +28,10 @@ type Handler struct {
 	Text    func() string
 	Restore func(text string) error
 	Run     func(out protocol.RunOutput) error
+	// Host controls, available when this process owns the relay.
+	RotatePIN func(pin string) error
+	ExtendTTL func(d time.Duration) (time.Time, error)
+	Rename    func(name string) error
 }
 
 // Status is the /status payload.
@@ -55,6 +59,10 @@ type Status struct {
 	Protocol     int             `json:"protocol"`
 	RTTp50Ms     int64           `json:"rttP50Ms,omitempty"`
 	RTTp99Ms     int64           `json:"rttP99Ms,omitempty"`
+	// SHA256 fingerprints the canonical synced text so a peer can verify both
+	// ends hold the same file without transferring its body.
+	SHA256   string `json:"sha256,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
 }
 
 // Server is a running control endpoint.
@@ -272,6 +280,86 @@ func Start(h Handler) (*Server, error) {
 		}
 		if err := h.Run(out); err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/host/pin", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			fail(w, http.StatusUnauthorized, "missing control token")
+			return
+		}
+		if r.Method != http.MethodPost {
+			fail(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body struct {
+			Pin string `json:"pin"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if h.RotatePIN == nil {
+			fail(w, http.StatusNotImplemented, "PIN rotation unavailable")
+			return
+		}
+		if err := h.RotatePIN(body.Pin); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("/host/ttl", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			fail(w, http.StatusUnauthorized, "missing control token")
+			return
+		}
+		if r.Method != http.MethodPost {
+			fail(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body struct {
+			DurationSec int64 `json:"durationSec"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if h.ExtendTTL == nil {
+			fail(w, http.StatusNotImplemented, "TTL extension unavailable")
+			return
+		}
+		next, err := h.ExtendTTL(time.Duration(body.DurationSec) * time.Second)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"expiresAt": next.UTC().Format(time.RFC3339)})
+	})
+	mux.HandleFunc("/host/name", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			fail(w, http.StatusUnauthorized, "missing control token")
+			return
+		}
+		if r.Method != http.MethodPost {
+			fail(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if h.Rename == nil {
+			fail(w, http.StatusNotImplemented, "renaming unavailable")
+			return
+		}
+		if err := h.Rename(body.Name); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})

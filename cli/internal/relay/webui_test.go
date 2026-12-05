@@ -37,6 +37,7 @@ func TestJoinPageContent(t *testing.T) {
 		"/qr.png",
 		"relay-info",
 		"firewall",
+		"Text files only",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("join page missing %q", want)
@@ -57,9 +58,23 @@ func TestJoinPageContent(t *testing.T) {
 	}
 
 	_, hindi := get("/?lang=hi")
-	for _, want := range []string{"सत्र कोड", "कमरे का पिन"} {
+	for _, want := range []string{"सत्र कोड", "कमरे का पिन", "केवल टेक्स्ट फ़ाइलें"} {
 		if !strings.Contains(hindi, want) {
 			t.Errorf("Hindi join page missing %q", want)
+		}
+	}
+
+	_, portuguese := get("/?lang=pt")
+	for _, want := range []string{"Código da sessão", "Somente arquivos de texto"} {
+		if !strings.Contains(portuguese, want) {
+			t.Errorf("Portuguese join page missing %q", want)
+		}
+	}
+
+	_, chinese := get("/?lang=zh")
+	for _, want := range []string{"会话代码", "仅支持文本文件"} {
+		if !strings.Contains(chinese, want) {
+			t.Errorf("Chinese join page missing %q", want)
 		}
 	}
 
