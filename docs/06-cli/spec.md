@@ -170,7 +170,7 @@ File handling
   --file <path>          Explicit path (positional also accepted)
   --language <lang>      Override extension detection
   --create-if-missing    Create the file if absent
-  --encoding <enc>       utf-8 (default; only supported value in v1)
+  --encoding <enc>       auto (default) | utf-8 | utf-16 | utf-16le | utf-16be
   --line-endings <lf|crlf|auto>
   --follow-symlinks      Resolve and bind the real path (default on)
 
@@ -654,8 +654,9 @@ codypaste status --json | jq .entitlements
 
 | Limit | Value |
 |---|---|
-| File size | 2 MB ([FR-WS-06](../00-product/requirements.md#3-workspaces-projects-and-files-fr-ws)) |
-| Encoding | UTF-8 (v1) |
+| File size | 2 MB default (configurable to 5 MB; [FR-WS-06](../00-product/requirements.md#3-workspaces-projects-and-files-fr-ws)) |
+| Encoding | UTF-8 (BOM optional) and UTF-16 LE/BE (BOM optional when unambiguous) |
+| Binary files | Refused with format-named guidance; use display mode |
 | Bound files per process | 1 (Free) / 50 with `watch` (Pro) |
 | Concurrent `serve` | 1 (Free) / 4 (Pro) / 8 (Team) |
 | Peers per serve | 25 default, 50 max |
@@ -688,6 +689,8 @@ codypaste status --json | jq .entitlements
 | Dirty hold | File untouched, warning printed, applied after save |
 | Conflict without TTY | Exit 5 with `--take-local`/`--take-remote` hint |
 | CRLF + no-final-newline round trip | Byte-identical |
+| UTF-16 LE/BE + BOM round trip | Byte-identical, including emoji and CRLF |
+| BOM-less ASCII UTF-16 | Detected, encoded back in place |
 | SIGINT mid-write | No partial file |
 | Offline 10 min | Merge, no duplication |
 | 3 CLI + 2 browser | Byte-identical convergence |

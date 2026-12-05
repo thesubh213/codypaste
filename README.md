@@ -5,11 +5,14 @@
 > **Start here:** [GUIDE.md](./GUIDE.md) — build the CLI, run a room over your LAN,
 > pair devices, enable TLS, recover after a crash, use history, and troubleshoot.
 
-> **Status:** CLI **v1.0.4** · 2026-11-30 · source in [`cli/`](./cli/README.md), releases on
-> [GitHub](https://github.com/thesubh213/codypaste/releases).
-> This repository contains the documentation set, the environment template [`.env.example`](./.env.example),
-> the source [`research-report.md`](./research-report.md), and the Go CLI (one static binary:
-> LAN/offline sync, pairing, discovery, short join codes, history, translations, and gating).
+> **Status:** CLI **v1.0.4** · 2026-11-30 · source in [`cli/`](./cli/README.md),
+> releases on [GitHub](https://github.com/thesubh213/codypaste/releases).
+> This repository contains the Go CLI (one static binary: LAN/offline sync,
+> pairing, discovery, short join codes, history, translations, and gating), the
+> documentation set, the environment template [`.env.example`](./.env.example),
+> and the source [`research-report.md`](./research-report.md). The production
+> website is served from `https://codypaste.link`; its source is not part of this
+> repository.
 
 ## Install
 
@@ -23,6 +26,17 @@ irm https://codypaste.link/install.ps1 | iex
 
 Both installers resolve the latest GitHub release and verify its SHA-256. Direct
 binaries are on the [releases page](https://github.com/thesubh213/codypaste/releases).
+
+## Website
+
+`https://codypaste.link` is the project's public home: installation instructions,
+the CLI reference, six guides (quickstart, files and formats, LAN mode, security),
+pricing, the `/j/<CODE>` LAN join explainer, and the canonical install scripts at
+`/install.sh` and `/install.ps1`. It is a prerendered static site on Cloudflare and
+Nginx with no backend and no third-party scripts.
+
+The site source and its deployment kit are maintained privately, separately from
+this repository. Everything needed to build, run, and audit the CLI is here.
 
 ## Sixty-second demo (no account, no internet)
 
@@ -44,6 +58,7 @@ the code, live peer count, a QR for phones, and copy-ready commands.
 - **Honest history:** snapshots and diffs the user controls — deleted code is not silently retained.
 - **LAN mode:** when everyone is in the same room, the whole session syncs over the local network in single-digit milliseconds — and keeps working if the internet drops.
 - **Terminal CLI:** `codypaste connect file.ts` binds your local file to the session; keep vim, VS Code, or JetBrains. One static binary, no runtime, no package manager.
+- **File fidelity:** UTF-8 and UTF-16 LE/BE text with BOM, line-ending, final-newline, and POSIX-mode round-trip; atomic writes; a 2 MiB default cap; binary files refused with a named format and display mode suggested.
 - **Device pairing:** `codypaste serve --lan` hosts for the room; `connect --device` joins a teammate's machine; an offline mode works with no internet at all.
 - **Short join codes:** every host prints a 6-character code (`ABC-DEF`) that is easy to read aloud, type on a phone, or write on a whiteboard. `codypaste join ABC-DEF` resolves it over the local network.
 - **Discovery:** `codypaste discover` finds nearby sessions over mDNS/DNS-SD, with a local index fallback for networks that block multicast.
@@ -109,7 +124,7 @@ These are estimates, not quotes. Assumptions and line items live in [`docs/03-op
 | Build | [Provisioning](./docs/05-build/provisioning.md) | Every account, key, console path, and cost guardrail |
 | CLI | [CLI spec](./docs/06-cli/spec.md) | Every command and flag, sync loop, pairing, gating |
 | CLI | [CLI distribution](./docs/06-cli/distribution.md) | Static binaries, signing, install, auto-update |
-| Gating | [Entitlements](./docs/00-product/entitlements.md) | Plans, what is gated, what is never gated |
+| Product | [Entitlements](./docs/00-product/entitlements.md) | Plans, what is gated, what is never gated |
 | Reference | [Glossary](./docs/glossary.md) | Shared vocabulary |
 
 ## Reading paths
@@ -119,19 +134,14 @@ These are estimates, not quotes. Assumptions and line items live in [`docs/03-op
 - **Security reviewer:** [Security](./docs/03-operations/security.md) → [Execution sandbox](./docs/01-architecture/execution.md) → [LAN mode security](./docs/03-operations/security.md#13-lan-mode-security) → [API](./docs/01-architecture/api.md) → [Observability](./docs/03-operations/observability.md).
 - **Classroom / on-site pilot:** [LAN mode](./docs/01-architecture/lan-mode.md) → [Security § 13](./docs/03-operations/security.md#13-lan-mode-security) → [Testing § 3.1](./docs/03-operations/testing.md#31-lan-relay-testing).
 - **Operator:** [Deployment](./docs/03-operations/deployment.md) → [Observability](./docs/03-operations/observability.md) → [Costs](./docs/03-operations/costs.md).
-- **Starting from zero:** [Provisioning](./docs/05-build/provisioning.md) → [`.env.example`](./.env.example) → [Deployment](./docs/03-operations/deployment.md).
+- **Starting from zero:** [Provisioning](./docs/05-build/provisioning.md) → [`.env.example`](./.env.example) → [Deployment](./docs/03-operations/deployment.md) → [Security](./docs/03-operations/security.md).
 - **Using the CLI:** [Practical guide](./GUIDE.md) → [CLI spec](./docs/06-cli/spec.md) → [Distribution](./docs/06-cli/distribution.md) → [Entitlements](./docs/00-product/entitlements.md).
 
-## Getting started (Phase 0, no cloud account needed)
+## Getting started (runs today)
 
-```bash
-git clone https://github.com/thesubh213/codypaste && cd codypaste
-cp .env.example .env          # defaults point at local Postgres; secrets blank
-docker compose up -d db mailpit
-pnpm install && pnpm db:migrate && pnpm dev
-```
-
-The CLI is independent of the server and runs today:
+The CLI runs today. The hosted application (Fastify API, Postgres, auth, browser
+editor) is not in this repository yet; see the [roadmap](./docs/04-delivery/roadmap.md)
+and the [deployment plan](./docs/03-operations/deployment.md).
 
 ```bash
 cd cli
@@ -139,7 +149,7 @@ make build && make test
 ./dist/codypaste serve lesson.py --offline
 ```
 
-Nothing in Phase 0 costs money. When you are ready for a public URL, follow [Provisioning](./docs/05-build/provisioning.md) — it lists every key, where to get it, and what not to buy.
+Nothing in this path costs money.
 
 ## Engineering principles
 
@@ -154,6 +164,6 @@ Nothing in Phase 0 costs money. When you are ready for a public URL, follow [Pro
 
 ## Next step
 
-Review the docs baseline (see the [docs index](./docs/README.md) for the status legend and review process), then start Phase 1 in the [roadmap](./docs/04-delivery/roadmap.md). The CLI is already shipping v1.0.0.
+The CLI ships from [`cli/`](./cli/README.md) and is at v1.0.4. Review the docs baseline (see the [docs index](./docs/README.md) for the status legend and review process), then start the hosted application work in Phase 1 of the [roadmap](./docs/04-delivery/roadmap.md).
 
 License: [AGPL-3.0](./LICENSE).
