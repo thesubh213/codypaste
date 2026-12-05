@@ -9,9 +9,7 @@ an issue before writing code so the design is settled before the diff.
 
 ## Requirements
 
-- Go 1.24 or newer (`cli/go.mod` pins the minimum)
-- Node 22 and pnpm 12.15.0 only if you are touching the website build; the CLI
-  does not need them
+- Go 1.26 or newer (`cli/go.mod` pins the minimum)
 
 ## Working on the CLI
 
