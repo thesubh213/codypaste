@@ -171,3 +171,32 @@ func TestUTF16ExpandedSizeLimit(t *testing.T) {
 		t.Fatalf("expanded text over limit code = %d", exitcode.CodeOf(err))
 	}
 }
+
+// BOM-less UTF-16 in a non-Latin script is not "ASCII-heavy", so automatic
+// detection cannot claim it. The refusal must still name UTF-16 and point at
+// --encoding instead of calling the file binary, and forcing the encoding must
+// decode it.
+func TestBOMLessUTF16NonASCIIIsActionable(t *testing.T) {
+	raw := encodeUTF16ForTest("你好世界\nこんにちは\n", "le", false)
+	if detectBOMLessUTF16(raw) != "" {
+		t.Skip("the sample is ASCII-heavy enough for automatic detection")
+	}
+	_, _, err := Inspect(raw, "auto", "auto", 1<<20)
+	if exitcode.CodeOf(err) != exitcode.Constraint {
+		t.Fatalf("code = %d (%v)", exitcode.CodeOf(err), err)
+	}
+	msg := err.Error()
+	if !strings.Contains(msg, "UTF-16") || !strings.Contains(msg, "--encoding") {
+		t.Fatalf("refusal is not actionable: %v", err)
+	}
+	if strings.Contains(msg, "binary)") && !strings.Contains(msg, "UTF-16") {
+		t.Fatalf("the file was mislabeled as plain binary: %v", err)
+	}
+	text, enc, ferr := Inspect(raw, "auto", "utf-16le", 1<<20)
+	if ferr != nil {
+		t.Fatalf("forced utf-16le: %v", ferr)
+	}
+	if enc.UTF16 != "le" || text != "你好世界\nこんにちは\n" {
+		t.Fatalf("forced decode = %q %+v", text, enc)
+	}
+}

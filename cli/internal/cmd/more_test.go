@@ -13,13 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
 	"github.com/thesubh213/codypaste/cli/internal/config"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/store"
 )
 
 func TestGlobFilesRecursive(t *testing.T) {
-	root := t.TempDir()
+	root := tempDir(t)
 	for _, rel := range []string{"a.txt", "sub/b.txt", "sub/deep/c.log", "other/d.txt", "sub/skip.md"} {
 		full := filepath.Join(root, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
@@ -80,7 +81,7 @@ func fakeRelayInfo(t *testing.T, contract int, fingerprint string) *httptest.Ser
 func deviceGlobals(t *testing.T, host string, pinned string) (*Globals, string) {
 	t.Helper()
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	cfg, err := g.Config()
 	if err != nil {
@@ -105,19 +106,19 @@ func TestDeviceContractMismatch(t *testing.T) {
 		t.Fatalf("expected exit 8, got %v", err)
 	}
 	// device add and device pair refuse to even attempt a mismatched contract.
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "device", "add", "dev", "--host", srv.URL, "--code", "4821", "--json"); exitcode.CodeOf(err) != exitcode.Incompatible {
 		t.Fatalf("device add expected exit 8, got %v", err)
 	}
 	pairURL := srv.URL + "#secret-token"
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g3, "device", "pair", "--token", pairURL, "--json"); exitcode.CodeOf(err) != exitcode.Incompatible {
 		t.Fatalf("device pair expected exit 8, got %v", err)
 	}
 }
 
 func TestDeviceKeyMismatch(t *testing.T) {
-	srv := fakeRelayInfo(t, 1, "ed25519:presented")
+	srv := fakeRelayInfo(t, buildinfo.ContractVersion, "ed25519:presented")
 	defer srv.Close()
 	g, file := deviceGlobals(t, srv.URL, "ed25519:pinned")
 	if _, err := captureRoot(t, g, "connect", "--device", "dev", "--file", file, "--once", "--json"); exitcode.CodeOf(err) != exitcode.Pairing {
@@ -126,18 +127,18 @@ func TestDeviceKeyMismatch(t *testing.T) {
 }
 
 func TestDeviceRemoveUnknown(t *testing.T) {
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g, "device", "remove", "ghost", "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
 		t.Fatalf("expected exit 6, got %v", err)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "device", "rename", "ghost", "other", "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
 		t.Fatalf("expected exit 6, got %v", err)
 	}
 }
 
 func TestSnapshotLimitAndHistoryLimit(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -176,7 +177,7 @@ func TestSnapshotLimitAndHistoryLimit(t *testing.T) {
 
 func TestWhoamiAnonymousAndUpdateDisabled(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "auth", "whoami", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +186,7 @@ func TestWhoamiAnonymousAndUpdateDisabled(t *testing.T) {
 		t.Fatalf("whoami = %s", out)
 	}
 	t.Setenv("CODYPASTE_NO_UPDATE", "1")
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "update", "--check"); exitcode.CodeOf(err) != exitcode.Refused {
 		t.Fatalf("expected update to be refused with exit 5, got %v", err)
 	}
@@ -193,7 +194,7 @@ func TestWhoamiAnonymousAndUpdateDisabled(t *testing.T) {
 
 func TestLsJSONEmpty(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "ls", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -204,12 +205,12 @@ func TestLsJSONEmpty(t *testing.T) {
 }
 
 func TestVersionHumanAndJSON(t *testing.T) {
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "version")
 	if err != nil || !strings.Contains(out, "codypaste") || !strings.Contains(out, "protocol") {
 		t.Fatalf("version human: %q err=%v", out, err)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	out, err = captureRoot(t, g2, "version", "--json")
 	if err != nil || !strings.Contains(out, `"event":"version"`) {
 		t.Fatalf("version json: %q err=%v", out, err)
@@ -223,7 +224,7 @@ func TestDoctorNetWithFakeAPI(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	g.API = srv.URL
 	g.Insecure = true
 	out, err := captureRoot(t, g, "doctor", "--json", "--net")
@@ -236,7 +237,7 @@ func TestDoctorNetWithFakeAPI(t *testing.T) {
 }
 
 func TestConfigEditCreatesFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	t.Setenv("VISUAL", "")
 	if runtime.GOOS == "windows" {
@@ -253,13 +254,13 @@ func TestConfigEditCreatesFile(t *testing.T) {
 }
 
 func TestHelpAllSubcommands(t *testing.T) {
-	root := NewRoot(globalsAt(t.TempDir()))
+	root := NewRoot(globalsAt(tempDir(t)))
 	for _, parent := range root.Commands() {
 		for _, child := range parent.Commands() {
 			if child.Short == "" {
 				t.Errorf("%s %s has no Short", parent.Name(), child.Name())
 			}
-			out, err := captureRoot(t, globalsAt(t.TempDir()), parent.Name(), child.Name(), "--help")
+			out, err := captureRoot(t, globalsAt(tempDir(t)), parent.Name(), child.Name(), "--help")
 			if err != nil {
 				t.Fatalf("%s %s --help: %v", parent.Name(), child.Name(), err)
 			}
@@ -323,7 +324,7 @@ func TestCloudCommandsWithFakeAPI(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	g.API = srv.URL
 	g.Insecure = true
@@ -406,7 +407,7 @@ func TestCloudCommandsWithFakeAPI(t *testing.T) {
 }
 
 func TestRestoreFromStoredFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st := store.New(dir)
 	bound := filepath.Join(dir, "stored-bound.txt")
 	if err := os.WriteFile(bound, []byte("snapshot body\n"), 0o644); err != nil {
@@ -445,8 +446,51 @@ func TestRestoreFromStoredFile(t *testing.T) {
 	}
 }
 
+// An offline restore writes outside a live bridge; it must keep the bound
+// file's encoding, byte order, BOM, and line endings instead of flattening it
+// to canonical UTF-8/LF.
+func TestRestorePreservesFileEncoding(t *testing.T) {
+	dir := tempDir(t)
+	st := store.New(dir)
+	bound := filepath.Join(dir, "utf16-bound.txt")
+	utf16le := func(text string) []byte {
+		var out []byte
+		for _, r := range text {
+			out = append(out, byte(r), byte(r>>8))
+		}
+		return append([]byte{0xFF, 0xFE}, out...)
+	}
+	if err := os.WriteFile(bound, utf16le("snapshot body\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveSession(store.Session{ID: "SESSUTF16", File: bound, Mode: "offline"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveContent("SESSUTF16", "snapshot body\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SaveSnapshot("SNAPUTFF", "SESSUTF16", "utf16 snap", "", "snapshot body\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bound, utf16le("changed body\r\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writePlanForDir(t, dir)
+	g := globalsAt(dir)
+	if _, err := captureRoot(t, g, "restore", "SNAPUTFF", "--yes", "--session", "SESSUTF16", "--json"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(bound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != string(utf16le("snapshot body\r\n")) {
+		t.Fatalf("restored bytes = %x, want UTF-16LE with BOM and CRLF", raw)
+	}
+}
+
 func TestExportImportZipRoundTrip(t *testing.T) {
-	sourceDir := t.TempDir()
+	sourceDir := tempDir(t)
 	st := store.New(sourceDir)
 	if err := st.SaveSession(store.Session{ID: "SESSZIP", File: "src/app.py", Language: "python", Mode: "offline"}); err != nil {
 		t.Fatal(err)
@@ -457,7 +501,7 @@ func TestExportImportZipRoundTrip(t *testing.T) {
 	if _, err := st.SaveSnapshot("SNAPZIP", "SESSZIP", "zip snap", "", "old\n"); err != nil {
 		t.Fatal(err)
 	}
-	archive := filepath.Join(t.TempDir(), "backup.zip")
+	archive := filepath.Join(tempDir(t), "backup.zip")
 	g := globalsAt(sourceDir)
 	if _, err := captureRoot(t, g, "export", archive, "--json"); err != nil {
 		t.Fatal(err)
@@ -477,7 +521,7 @@ func TestExportImportZipRoundTrip(t *testing.T) {
 		}
 	}
 
-	destDir := t.TempDir()
+	destDir := tempDir(t)
 	writePlanForDir(t, destDir)
 	g2 := globalsAt(destDir)
 	if _, err := captureRoot(t, g2, "import", archive, "--json"); err != nil {
@@ -494,7 +538,7 @@ func TestExportImportZipRoundTrip(t *testing.T) {
 }
 
 func TestExportNeverGated(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st := store.New(dir)
 	if err := st.SaveSession(store.Session{ID: "SESSEXP", Mode: "offline"}); err != nil {
 		t.Fatal(err)
@@ -502,7 +546,7 @@ func TestExportNeverGated(t *testing.T) {
 	if err := st.SaveContent("SESSEXP", "free export\n"); err != nil {
 		t.Fatal(err)
 	}
-	out := filepath.Join(t.TempDir(), "free.json")
+	out := filepath.Join(tempDir(t), "free.json")
 	g := globalsAt(dir)
 	if _, err := captureRoot(t, g, "export", out, "--json"); err != nil {
 		t.Fatalf("free export must never be gated: %v", err)
@@ -513,7 +557,7 @@ func TestExportNeverGated(t *testing.T) {
 }
 
 func TestHistoryRetentionWindow(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st := store.New(dir)
 	if err := st.SaveSession(store.Session{ID: "SESSRET", Mode: "offline"}); err != nil {
 		t.Fatal(err)
@@ -546,13 +590,13 @@ func TestHistoryRetentionWindow(t *testing.T) {
 }
 
 func TestConfigFlagAndProfile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	alt := filepath.Join(dir, "alt.toml")
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g, "--config", alt, "config", "set", "serve.port", "7444"); err != nil {
 		t.Fatal(err)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g2, "--config", alt, "config", "get", "serve.port")
 	if err != nil {
 		t.Fatal(err)
@@ -564,7 +608,7 @@ func TestConfigFlagAndProfile(t *testing.T) {
 	if err := os.WriteFile(profileCfg, []byte("[profiles.work]\napi = \"https://profile.example\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	out, err = captureRoot(t, g3, "--config", profileCfg, "--profile", "work", "config", "get", "api")
 	if err != nil {
 		t.Fatal(err)
@@ -576,7 +620,7 @@ func TestConfigFlagAndProfile(t *testing.T) {
 
 func TestDoctorCorruptConfig(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("this is = = not toml"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -591,7 +635,7 @@ func TestDoctorCorruptConfig(t *testing.T) {
 }
 
 func TestPrintTokenRefusedWithJSON(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	file := filepath.Join(dir, "host.txt")
 	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -603,7 +647,7 @@ func TestPrintTokenRefusedWithJSON(t *testing.T) {
 }
 
 func TestInvalidFlagValuesRejected(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	file := filepath.Join(dir, "host.txt")
 	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -617,7 +661,7 @@ func TestInvalidFlagValuesRejected(t *testing.T) {
 		{"join", "https://codypaste.link/p/ABC", "--take-local", "--conflict", "ask"},
 	}
 	for _, args := range cases {
-		g := globalsAt(t.TempDir())
+		g := globalsAt(tempDir(t))
 		if _, err := captureRoot(t, g, args...); exitcode.CodeOf(err) != exitcode.Usage {
 			t.Fatalf("%v: expected exit 2, got %v", args, err)
 		}
@@ -625,7 +669,7 @@ func TestInvalidFlagValuesRejected(t *testing.T) {
 }
 
 func TestWatchGlobLimits(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	writePlanForDir(t, dir)
 	root := filepath.Join(dir, "files")
 	if err := os.MkdirAll(root, 0o755); err != nil {
@@ -647,7 +691,7 @@ func TestWatchGlobLimits(t *testing.T) {
 }
 
 func TestSandboxFailedStatus(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	src := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(src, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -679,7 +723,7 @@ func TestSandboxFailedStatus(t *testing.T) {
 
 func TestDeviceListOrderAndRenameSecrets(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	cfg, err := g.Config()
 	if err != nil {

@@ -213,75 +213,126 @@ type op struct {
 	bi   int
 }
 
-// myers computes a shortest edit script over lines.
+// myers computes a shortest edit script over lines with the linear-space
+// refinement (Myers 1986, § 4b): each split costs O(N+M) memory instead of
+// storing a full V snapshot per edit distance, which kept the old version
+// quadratic in memory (hundreds of MB for a few thousand changed lines).
 func myers(a, b []string) []op {
-	n, m := len(a), len(b)
-	max := n + m
-	if max == 0 {
-		return nil
+	var out []op
+	appendScript(&out, a, b, 0, 0)
+	return out
+}
+
+// appendScript emits the edit script for a[aOff:] → b[bOff:], in order.
+func appendScript(out *[]op, a, b []string, aOff, bOff int) {
+	prefix := 0
+	for prefix < len(a) && prefix < len(b) && a[prefix] == b[prefix] {
+		prefix++
 	}
-	size := 2*max + 1
-	v := make([]int, size)
-	trace := make([][]int, 0, max+1)
-	for d := 0; d <= max; d++ {
-		snapshot := make([]int, size)
-		copy(snapshot, v)
-		trace = append(trace, snapshot)
+	for i := 0; i < prefix; i++ {
+		*out = append(*out, op{kind: ' ', ai: aOff + i, bi: bOff + i})
+	}
+	a, b = a[prefix:], b[prefix:]
+	aOff += prefix
+	bOff += prefix
+
+	suffix := 0
+	for suffix < len(a) && suffix < len(b) && a[len(a)-1-suffix] == b[len(b)-1-suffix] {
+		suffix++
+	}
+	ac, bc := a[:len(a)-suffix], b[:len(b)-suffix]
+
+	switch {
+	case len(ac) == 0:
+		for i := range bc {
+			*out = append(*out, op{kind: '+', bi: bOff + i})
+		}
+	case len(bc) == 0:
+		for i := range ac {
+			*out = append(*out, op{kind: '-', ai: aOff + i})
+		}
+	default:
+		x, y := middleSnake(ac, bc)
+		if (x <= 0 && y <= 0) || (x >= len(ac) && y >= len(bc)) {
+			// No usable split (a degenerate or all-different block): one
+			// delete run followed by one insert run is a valid script.
+			for i := range ac {
+				*out = append(*out, op{kind: '-', ai: aOff + i})
+			}
+			for i := range bc {
+				*out = append(*out, op{kind: '+', bi: bOff + i})
+			}
+		} else {
+			appendScript(out, ac[:x], bc[:y], aOff, bOff)
+			appendScript(out, ac[x:], bc[y:], aOff+x, bOff+y)
+		}
+	}
+	for i := 0; i < suffix; i++ {
+		*out = append(*out, op{kind: ' ', ai: aOff + len(ac) + i, bi: bOff + len(bc) + i})
+	}
+}
+
+// middleSnake returns an interior point (x, y) on an optimal edit path from
+// (0,0) to (n,m), found by running the forward and reverse searches until they
+// overlap. It returns (0,0) when no split can be found.
+func middleSnake(a, b []string) (int, int) {
+	n, m := len(a), len(b)
+	delta := n - m
+	odd := delta%2 != 0
+	maxD := (n + m + 1) / 2
+	offset := maxD + 1
+	size := 2*maxD + 3
+	vf := make([]int, size)
+	vr := make([]int, size)
+	for i := range vf {
+		vf[i] = -1
+		vr[i] = -1
+	}
+	vf[offset+1] = 0
+	vr[offset+1] = 0
+
+	for d := 0; d <= maxD; d++ {
 		for k := -d; k <= d; k += 2 {
 			var x int
-			if k == -d || (k != d && v[max+k-1] < v[max+k+1]) {
-				x = v[max+k+1]
+			if k == -d || (k != d && vf[offset+k-1] < vf[offset+k+1]) {
+				x = vf[offset+k+1]
 			} else {
-				x = v[max+k-1] + 1
+				x = vf[offset+k-1] + 1
 			}
 			y := x - k
-			for x < n && y < m && a[x] == b[y] {
+			for x < n && y < m && x >= 0 && y >= 0 && a[x] == b[y] {
 				x++
 				y++
 			}
-			v[max+k] = x
-			if x >= n && y >= m {
-				return backtrack(trace, a, b, d, max)
+			vf[offset+k] = x
+			if odd {
+				rk := delta - k
+				if rk+offset >= 0 && rk+offset < size && vr[offset+rk] != -1 && x+vr[offset+rk] >= n {
+					return x, y
+				}
+			}
+		}
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && vr[offset+k-1] < vr[offset+k+1]) {
+				x = vr[offset+k+1]
+			} else {
+				x = vr[offset+k-1] + 1
+			}
+			y := x - k
+			// Compare the two sequences from the end.
+			for x < n && y < m && x >= 0 && y >= 0 && a[n-1-x] == b[m-1-y] {
+				x++
+				y++
+			}
+			vr[offset+k] = x
+			if !odd {
+				fk := delta - k
+				if fk+offset >= 0 && fk+offset < size && vf[offset+fk] != -1 && x+vf[offset+fk] >= n {
+					return n - x, m - y
+				}
 			}
 		}
 	}
-	return nil
-}
-
-func backtrack(trace [][]int, a, b []string, d, max int) []op {
-	var out []op
-	x, y := len(a), len(b)
-	for step := d; step > 0; step-- {
-		v := trace[step]
-		k := x - y
-		var prevK int
-		if k == -step || (k != step && v[max+k-1] < v[max+k+1]) {
-			prevK = k + 1
-		} else {
-			prevK = k - 1
-		}
-		prevX := v[max+prevK]
-		prevY := prevX - prevK
-		for x > prevX && y > prevY {
-			out = append(out, op{kind: ' ', ai: x - 1, bi: y - 1})
-			x--
-			y--
-		}
-		if x > prevX {
-			out = append(out, op{kind: '-', ai: x - 1})
-			x--
-		} else if y > prevY {
-			out = append(out, op{kind: '+', bi: y - 1})
-			y--
-		}
-	}
-	for x > 0 && y > 0 {
-		out = append(out, op{kind: ' ', ai: x - 1, bi: y - 1})
-		x--
-		y--
-	}
-	for i := 0; i < len(out)/2; i++ {
-		out[i], out[len(out)-1-i] = out[len(out)-1-i], out[i]
-	}
-	return out
+	return 0, 0
 }

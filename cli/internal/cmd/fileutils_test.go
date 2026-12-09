@@ -28,7 +28,7 @@ func utf16LE(text string, bom bool) []byte {
 }
 
 func TestInspectCommand(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	utf16Path := filepath.Join(dir, "lesson.py")
 	if err := os.WriteFile(utf16Path, utf16LE("print('hi')\n", true), 0o644); err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestInspectCommand(t *testing.T) {
 }
 
 func TestInspectRefusesBinaryAndBadFlags(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	png := filepath.Join(dir, "pixel.png")
 	if err := os.WriteFile(png, []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n', 0}, 0o644); err != nil {
 		t.Fatal(err)
@@ -77,7 +77,7 @@ func TestInspectRefusesBinaryAndBadFlags(t *testing.T) {
 }
 
 func TestConvertCommand(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	path := filepath.Join(dir, "notes.txt")
 	if err := os.WriteFile(path, []byte("alpha\nbeta\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -113,7 +113,7 @@ func TestConvertCommand(t *testing.T) {
 }
 
 func TestStatusJSONCarriesFingerprint(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -159,7 +159,7 @@ func TestStatusJSONCarriesFingerprint(t *testing.T) {
 }
 
 func TestWatchIgnoreFileAndDefaults(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	mustWrite := func(rel, body string) {
 		path := filepath.Join(dir, filepath.FromSlash(rel))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -232,7 +232,7 @@ func TestWatchIgnoreFileAndDefaults(t *testing.T) {
 }
 
 func TestExportMarkdownAndHTML(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {

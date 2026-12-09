@@ -189,3 +189,33 @@ func TestDetectLineEndings(t *testing.T) {
 		}
 	}
 }
+
+// EncodeForFile is what `restore` uses when no live bridge exists: it must
+// produce bytes in the target file's own encoding, not canonical UTF-8.
+func TestEncodeForFilePreservesEncoding(t *testing.T) {
+	dir := t.TempDir()
+	writes := []struct {
+		name string
+		raw  []byte
+		want []byte
+	}{
+		{"utf8-lf.txt", []byte("a\nb\n"), []byte("x\ny\n")},
+		{"utf8-bom.txt", append([]byte{0xEF, 0xBB, 0xBF}, "a\nb\n"...), append([]byte{0xEF, 0xBB, 0xBF}, "x\ny\n"...)},
+		{"crlf.txt", []byte("a\r\nb\r\n"), []byte("x\r\ny\r\n")},
+		{"utf16le.txt", encodeUTF16ForTest("a\nb\n", "le", true), encodeUTF16ForTest("x\ny\n", "le", true)},
+	}
+	for _, tc := range writes {
+		path := filepath.Join(dir, tc.name)
+		if err := os.WriteFile(path, tc.raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		got := EncodeForFile(path, "x\ny\n", "auto", "auto", 1<<20)
+		if string(got) != string(tc.want) {
+			t.Fatalf("%s: got %x, want %x", tc.name, got, tc.want)
+		}
+	}
+	// A missing target gets plain UTF-8.
+	if got := EncodeForFile(filepath.Join(dir, "absent.txt"), "x\n", "auto", "auto", 1<<20); string(got) != "x\n" {
+		t.Fatalf("missing file encoding = %q", got)
+	}
+}

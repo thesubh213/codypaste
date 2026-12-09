@@ -30,7 +30,7 @@ func TestWatchHostInProcess(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	t.Setenv("CODYPASTE_SERVE_LISTEN", "127.0.0.1")
 	t.Setenv("CODYPASTE_SERVE_PORT", strconv.Itoa(freePort(t)))
-	dir := t.TempDir()
+	dir := tempDir(t)
 	root := filepath.Join(dir, "watch-root")
 	if err := os.MkdirAll(root, 0o755); err != nil {
 		t.Fatal(err)
@@ -73,6 +73,8 @@ func TestWatchHostInProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The room PIN authorizes full relay-info metadata.
+	rc.Pin = status.Pin
 	info, err := rc.Info(context.Background())
 	if err != nil || len(info.Docs) != 2 {
 		t.Fatalf("watch relay info = %+v err=%v", info, err)
@@ -95,7 +97,7 @@ func TestWatchHostInProcess(t *testing.T) {
 		t.Fatalf("watch peer join: %v", err)
 	}
 	replica := document.New("")
-	peer := client.New(client.Target{URL: status.URL, DocID: docID, Token: joined.Token, Name: "watch-peer"})
+	peer := client.New(client.Target{URL: status.URL, DocID: docID, Token: joined.Token, Name: "watch-peer", Identity: id})
 	peer.SetSink(replica)
 	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()
@@ -138,7 +140,7 @@ func TestWatchHostInProcess(t *testing.T) {
 
 func TestServeAndRelayCommandsTTL(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	file := filepath.Join(dir, "serve.txt")
 	if err := os.WriteFile(file, []byte("x\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -183,7 +185,7 @@ func TestServeAndRelayCommandsTTL(t *testing.T) {
 
 func TestConnectAndJoinCommandsAgainstRelay(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	hostPath := filepath.Join(dir, "host.txt")
 	if err := os.WriteFile(hostPath, []byte("remote\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -193,7 +195,7 @@ func TestConnectAndJoinCommandsAgainstRelay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hostBridge.Close()
-	relayID, err := identity.LoadOrCreate(t.TempDir())
+	relayID, err := identity.LoadOrCreate(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +257,7 @@ func TestShortCodeJoinAndDiscover(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	t.Setenv("CODYPASTE_NO_UPDATE", "1")
 	t.Setenv("CODYPASTE_LANG", "en")
-	relayID, err := identity.LoadOrCreate(t.TempDir())
+	relayID, err := identity.LoadOrCreate(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +278,7 @@ func TestShortCodeJoinAndDiscover(t *testing.T) {
 	}
 	defer func() { _ = srv.Stop() }()
 
-	dir := t.TempDir()
+	dir := tempDir(t)
 	ix := discovery.NewIndex(dir)
 	if err := ix.Put(discovery.Record{
 		ShortID: "T3STC0", SessionID: "SHORTCMD001", Name: "short-host",
@@ -310,7 +312,7 @@ func TestShortCodeJoinAndDiscover(t *testing.T) {
 
 func TestDevicePairingCommandFlow(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	relayID, err := identity.LoadOrCreate(t.TempDir())
+	relayID, err := identity.LoadOrCreate(tempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +333,7 @@ func TestDevicePairingCommandFlow(t *testing.T) {
 	}
 	defer func() { _ = srv.Stop() }()
 
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	out, err := captureRoot(t, g, "device", "add", "host", "--host", srv.URL(), "--code", "4821", "--save", "--json")
 	if err != nil || !strings.Contains(out, `"event":"device_added"`) {
@@ -374,7 +376,7 @@ func TestStatusWatchRender(t *testing.T) {
 	out := output.New(output.Options{Out: &buf, Err: io.Discard})
 	out.TTY = true
 	out.NoColor = false
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	g.Out = out
 	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
 	defer cancel()
@@ -389,7 +391,7 @@ func TestStatusWatchRender(t *testing.T) {
 
 	var jsonBuf strings.Builder
 	outJSON := output.New(output.Options{JSON: true, Out: &jsonBuf, Err: io.Discard})
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	g2.Out = outJSON
 	g2.JSON = true
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 100*time.Millisecond)
@@ -405,7 +407,7 @@ func TestStatusWatchRender(t *testing.T) {
 	outPlain := output.New(output.Options{Out: &plain, Err: io.Discard})
 	outPlain.TTY = true
 	outPlain.NoColor = true
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	g3.Out = outPlain
 	ctx3, cancel3 := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel3()
@@ -418,8 +420,8 @@ func TestStatusWatchRender(t *testing.T) {
 }
 
 func TestExecuteExitCodes(t *testing.T) {
-	t.Setenv("CODYPASTE_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
-	f, err := os.CreateTemp(t.TempDir(), "stdout-*")
+	t.Setenv("CODYPASTE_CONFIG", filepath.Join(tempDir(t), "config.toml"))
+	f, err := os.CreateTemp(tempDir(t), "stdout-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +458,7 @@ func TestMaybeCheckUpdate(t *testing.T) {
 	out := output.New(output.Options{Out: &buf, Err: &buf})
 	out.TTY = true
 	out.NoColor = false
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	g.Out = out
 	maybeCheckUpdate(g, "status")
@@ -482,7 +484,7 @@ func TestMaybeCheckUpdate(t *testing.T) {
 		func(g *Globals) { g.JSON = true },
 	} {
 		var skip strings.Builder
-		g2 := globalsAt(t.TempDir())
+		g2 := globalsAt(tempDir(t))
 		g2.Out = output.New(output.Options{Out: &skip, Err: io.Discard})
 		g2.Out.TTY = true
 		g2.Out.NoColor = false
@@ -493,7 +495,7 @@ func TestMaybeCheckUpdate(t *testing.T) {
 		}
 	}
 	var skip strings.Builder
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	g3.Out = output.New(output.Options{Out: &skip, Err: io.Discard})
 	g3.Out.TTY = true
 	g3.Out.NoColor = false
@@ -505,7 +507,7 @@ func TestMaybeCheckUpdate(t *testing.T) {
 
 func TestCheckServeLimit(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	g.Out = output.New(output.Options{Out: io.Discard, Err: io.Discard})
 	st, err := g.Store()
 	if err != nil {
@@ -572,7 +574,7 @@ func TestCommandHelpers(t *testing.T) {
 	if p := expandPath("~/file.txt"); strings.HasPrefix(p, "~") {
 		t.Fatalf("expandPath tilde = %q", p)
 	}
-	g := &Globals{configPath: filepath.Join(t.TempDir(), "config.toml")}
+	g := &Globals{configPath: filepath.Join(tempDir(t), "config.toml")}
 	if dir, err := configDirPath(g); err != nil || dir != filepath.Dir(g.configPath) {
 		t.Fatalf("configDirPath = %q err=%v", dir, err)
 	}
@@ -591,7 +593,7 @@ func TestCommandHelpers(t *testing.T) {
 		t.Fatal("empty telemetry flag should not change the env")
 	}
 
-	f, err := os.CreateTemp(t.TempDir(), "line-*")
+	f, err := os.CreateTemp(tempDir(t), "line-*")
 	if err != nil {
 		t.Fatal(err)
 	}

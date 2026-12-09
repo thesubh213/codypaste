@@ -15,7 +15,7 @@ import (
 
 func testGlobals(t *testing.T) *Globals {
 	t.Helper()
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := &Globals{configPath: filepath.Join(dir, "config.toml")}
 	g.configPath = expandPath(g.configPath)
 	return g

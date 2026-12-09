@@ -29,7 +29,7 @@ import (
 // chat, history, diff, export, restore, role, kick, and leave.
 func TestCommandsAgainstLiveSession(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st := store.New(dir)
 	ident, err := identity.LoadOrCreate(dir)
 	if err != nil {
@@ -183,11 +183,11 @@ func TestOpenCommand(t *testing.T) {
 		opened = append(opened, u)
 		return nil
 	}
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g, "open", "ABC123"); err != nil {
 		t.Fatal(err)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "open", "https://example.test/x"); err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +195,7 @@ func TestOpenCommand(t *testing.T) {
 		t.Fatalf("opened = %v", opened)
 	}
 	openURL = func(string) error { return errors.New("no browser") }
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g3, "open", "ABC123"); exitcode.CodeOf(err) != exitcode.Refused {
 		t.Fatalf("opener failure: %v", err)
 	}
@@ -240,14 +240,14 @@ func TestAuthLoginAndLogout(t *testing.T) {
 		return nil
 	}
 
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	g.API = srv.URL
 	g.Insecure = true
 	out, err := captureRoot(t, g, "auth", "login", "--json")
 	if err != nil || !strings.Contains(out, `"signedIn":true`) || !strings.Contains(out, `"userId":"U9"`) {
 		t.Fatalf("auth login: %q err=%v", out, err)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	g2.API = srv.URL
 	g2.Insecure = true
 	// The credentials now live next to the config; reuse the same directory.
@@ -256,7 +256,7 @@ func TestAuthLoginAndLogout(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"userId":"U9"`) {
 		t.Fatalf("whoami: %q err=%v", out, err)
 	}
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	g3.configPath = g.configPath
 	g3.API = srv.URL
 	g3.Insecure = true
@@ -284,7 +284,7 @@ func TestUpdateCheckWithFakeFeed(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"version": tc.version})
 		}))
 		t.Setenv(update.BaseEnv, feed.URL)
-		g := globalsAt(t.TempDir())
+		g := globalsAt(tempDir(t))
 		out, err := captureRoot(t, g, "update", "--check", "--json")
 		feed.Close()
 		if err != nil || !strings.Contains(out, tc.want) {

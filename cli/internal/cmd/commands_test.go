@@ -13,12 +13,43 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thesubh213/codypaste/cli/internal/credentials"
+	"github.com/thesubh213/codypaste/cli/internal/entitlements"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/store"
+	"github.com/zalando/go-keyring"
 )
 
 func globalsAt(dir string) *Globals {
 	return &Globals{configPath: filepath.Join(dir, "config.toml")}
+}
+
+// tempDir replaces t.TempDir: Windows can briefly keep a pending-delete file
+// visible to RemoveAll, and a failed cleanup must not fail the test.
+func tempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "codypaste-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+// writePlan signs and stores a Pro plan lease for the config dir so gated
+// commands run. A hand-written entitlements cache would no longer unlock
+// anything: only a signed lease (or a live server answer) is authority.
+func writePlan(t *testing.T, g *Globals, features map[string]bool) {
+	t.Helper()
+	cfg, err := g.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = writeLeaseForDir(t, cfg.Dir(), func(l *entitlements.PlanLease) {
+		for f, on := range features {
+			l.Features[f] = on
+		}
+	})
 }
 
 // captureRoot runs the command tree with stdout redirected into a pipe. The
@@ -49,32 +80,8 @@ func captureRoot(t *testing.T, g *Globals, args ...string) (string, error) {
 	return buf.String(), execErr
 }
 
-func writePlan(t *testing.T, g *Globals, features map[string]bool) {
-	t.Helper()
-	cfg, err := g.Config()
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload := map[string]any{
-		"plan":      "pro",
-		"source":    "cache",
-		"fetchedAt": time.Now().UTC().Format(time.RFC3339),
-		"limits": map[string]any{
-			"projects": 100, "files_per_project": 500, "bind_files": 50,
-			"concurrent_editors": 50, "history_days": 30, "snapshots": 100,
-			"concurrent_serves": 4, "lease_hours": 8, "peers_per_serve": 50,
-			"sandbox": "container",
-		},
-		"features": features,
-	}
-	raw, _ := json.MarshalIndent(payload, "", "  ")
-	if err := os.WriteFile(filepath.Join(cfg.Dir(), "entitlements.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestConfigSetGetUnsetAPI(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	if _, err := captureRoot(t, g, "config", "set", "api", "https://example.test"); err != nil {
 		t.Fatal(err)
@@ -113,8 +120,27 @@ func TestConfigSetGetUnsetAPI(t *testing.T) {
 	}
 }
 
+// GUIDE.md documents `config unset serve.port`; the command must accept it
+// instead of rejecting the dotted key.
+func TestConfigUnsetServeKey(t *testing.T) {
+	dir := tempDir(t)
+	if _, err := captureRoot(t, globalsAt(dir), "config", "set", "serve.port", "7444"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureRoot(t, globalsAt(dir), "config", "unset", "serve.port"); err != nil {
+		t.Fatalf("config unset serve.port: %v", err)
+	}
+	out, err := captureRoot(t, globalsAt(dir), "config", "get", "serve.port")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(out) != "7331" {
+		t.Fatalf("serve.port after unset = %q, want the default 7331", out)
+	}
+}
+
 func TestStatusAndHistoryEmpty(t *testing.T) {
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "status", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +148,7 @@ func TestStatusAndHistoryEmpty(t *testing.T) {
 	if !strings.Contains(out, `"event":"status"`) || !strings.Contains(out, `"running":[]`) {
 		t.Fatalf("status = %s", out)
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	out, err = captureRoot(t, g2, "history", "--json")
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +159,7 @@ func TestStatusAndHistoryEmpty(t *testing.T) {
 }
 
 func TestSnapshotHistoryDiffExportImport(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -212,7 +238,7 @@ func TestSnapshotHistoryDiffExportImport(t *testing.T) {
 	}
 
 	// Import is Pro too; the plan written above enables it.
-	importDir := t.TempDir()
+	importDir := tempDir(t)
 	g6 := globalsAt(importDir)
 	writePlan(t, g6, map[string]bool{"import": true, "diff": true, "restore": true})
 	out, err = captureRoot(t, g6, "import", exportPath, "--format", "json", "--json")
@@ -233,7 +259,7 @@ func TestSnapshotHistoryDiffExportImport(t *testing.T) {
 }
 
 func TestRestoreWithoutTargetFails(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -262,7 +288,7 @@ func TestRestoreWithoutTargetFails(t *testing.T) {
 
 func TestPublishNeedsLogin(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -285,7 +311,7 @@ func TestSessionCommandsWithoutSession(t *testing.T) {
 		{"kick", "peer"},
 		{"role", "peer", "viewer"},
 	} {
-		g := globalsAt(t.TempDir())
+		g := globalsAt(tempDir(t))
 		if _, err := captureRoot(t, g, args...); exitcode.CodeOf(err) != exitcode.NotFound {
 			t.Fatalf("%v: expected exit 6, got %v", args, err)
 		}
@@ -293,7 +319,7 @@ func TestSessionCommandsWithoutSession(t *testing.T) {
 }
 
 func TestRunLocalJSON(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	src := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(src, []byte(`package main
 
@@ -309,7 +335,7 @@ func main() {
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "run", src, "--json")
 	if err != nil {
 		t.Fatalf("run: %v (output %s)", err, out)
@@ -322,7 +348,7 @@ func main() {
 }
 
 func TestRunErrors(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	if _, err := captureRoot(t, g, "run", filepath.Join(dir, "absent.go"), "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
 		t.Fatalf("missing file: %v", err)
@@ -338,7 +364,7 @@ func TestRunErrors(t *testing.T) {
 }
 
 func TestSandboxNeedsCloudFile(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	st, err := g.Store()
 	if err != nil {
@@ -358,7 +384,7 @@ func TestSandboxNeedsCloudFile(t *testing.T) {
 }
 
 func TestSandboxStreamsChunks(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	src := filepath.Join(dir, "main.go")
 	if err := os.WriteFile(src, []byte("package main\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -403,7 +429,7 @@ func TestSandboxStreamsChunks(t *testing.T) {
 
 func TestDoctorJSON(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	g := globalsAt(dir)
 	file := filepath.Join(dir, "ok.txt")
 	if err := os.WriteFile(file, []byte("hello\n"), 0o644); err != nil {
@@ -419,7 +445,7 @@ func TestDoctorJSON(t *testing.T) {
 }
 
 func TestHelpForEveryCommand(t *testing.T) {
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	root := NewRoot(g)
 	seen := 0
 	for _, c := range root.Commands() {
@@ -427,7 +453,7 @@ func TestHelpForEveryCommand(t *testing.T) {
 		if c.Short == "" {
 			t.Errorf("%s has no Short description", c.Name())
 		}
-		out, err := captureRoot(t, globalsAt(t.TempDir()), c.Name(), "--help")
+		out, err := captureRoot(t, globalsAt(tempDir(t)), c.Name(), "--help")
 		if err != nil {
 			t.Fatalf("%s --help: %v", c.Name(), err)
 		}
@@ -459,7 +485,7 @@ func TestUsageErrorDetection(t *testing.T) {
 }
 
 func TestSamePath(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	a := filepath.Join(dir, "a.txt")
 	b := filepath.Join(dir, ".", "a.txt")
 	if !samePath(a, b) {
@@ -494,6 +520,96 @@ func TestFormattingHelpers(t *testing.T) {
 	for n, want := range cases {
 		if got := humanBytes(n); got != want {
 			t.Fatalf("humanBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestStatusReportsStorageProtected(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
+	dir := tempDir(t)
+	g := globalsAt(dir)
+	cfg, err := g.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := &credentials.Store{Dir: cfg.Dir(), Profile: cfg.Profile}
+	if err := cs.Save(&credentials.Credentials{Token: "tok", API: "https://api.codypaste.link"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureRoot(t, g, "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantProtected := `"storageProtected":false`
+	if !strings.Contains(out, wantProtected) {
+		t.Fatalf("status = %s, want %s", out, wantProtected)
+	}
+	// With the keychain tier active, storageProtected must always be true.
+	keyring.MockInit()
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "")
+	dir2 := tempDir(t)
+	g2 := globalsAt(dir2)
+	cfg2, err := g2.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs2 := &credentials.Store{Dir: cfg2.Dir(), Profile: cfg2.Profile}
+	if err := cs2.Save(&credentials.Credentials{Token: "tok2", API: "https://api.codypaste.link"}); err != nil {
+		t.Fatal(err)
+	}
+	out2, err := captureRoot(t, g2, "status", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out2, `"storageProtected":true`) {
+		t.Fatalf("keychain status = %s", out2)
+	}
+}
+
+func TestTLSFlagExplicitFalseOverridesDefault(t *testing.T) {
+	dir := tempDir(t)
+	g := globalsAt(dir)
+	cfg, err := g.Config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Default: nil config => TLS on.
+	scDefault := bindConfig(g, &bindFlags{}, cfg, "", "text", "offline", "SID1")
+	if !scDefault.TLS {
+		t.Fatal("default TLS should be true")
+	}
+	// Explicit --tls=false overrides default-on TLS.
+	scOptOut := bindConfig(g, &bindFlags{tls: false, tlsSet: true}, cfg, "", "text", "offline", "SID2")
+	if scOptOut.TLS {
+		t.Fatal("explicit --tls=false must disable TLS")
+	}
+	// Config false + explicit --tls=true overrides config false.
+	fFalse := false
+	cfg.File.Serve.TLS = &fFalse
+	scConfigOff := bindConfig(g, &bindFlags{}, cfg, "", "text", "offline", "SID3")
+	if scConfigOff.TLS {
+		t.Fatal("config serve.tls=false should disable TLS when flag unset")
+	}
+	scOverrideOn := bindConfig(g, &bindFlags{tls: true, tlsSet: true}, cfg, "", "text", "offline", "SID4")
+	if !scOverrideOn.TLS {
+		t.Fatal("explicit --tls=true must override config serve.tls=false")
+	}
+	// Ensure cobra flag parsing sets tlsSet on serve/connect/relay.
+	for _, sub := range []string{"serve", "connect", "relay"} {
+		root := NewRoot(globalsAt(dir))
+		c, _, err := root.Find([]string{sub})
+		if err != nil || c == nil {
+			t.Fatalf("find %s: %v", sub, err)
+		}
+		if err := c.ParseFlags([]string{"--tls=false"}); err != nil {
+			t.Fatalf("%s --tls=false parse: %v", sub, err)
+		}
+		if !c.Flags().Changed("tls") {
+			t.Fatalf("%s --tls=false did not mark Changed", sub)
+		}
+		v, err := c.Flags().GetBool("tls")
+		if err != nil || v {
+			t.Fatalf("%s --tls=false value = %v err=%v", sub, v, err)
 		}
 	}
 }

@@ -4,7 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -15,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/thesubh213/codypaste/cli/internal/entitlements"
 )
 
 // buildCLI compiles the real binary once for the end-to-end test.
@@ -24,7 +30,7 @@ func buildCLI(t *testing.T) string {
 	if os.PathSeparator == '\\' {
 		name += ".exe"
 	}
-	bin := filepath.Join(t.TempDir(), name)
+	bin := filepath.Join(tempDir(t), name)
 	cmd := exec.Command("go", "build", "-trimpath", "-o", bin, ".")
 	cmd.Dir = filepath.Join("..", "..")
 	out, err := cmd.CombinedOutput()
@@ -110,7 +116,7 @@ func TestOfflineEndToEnd(t *testing.T) {
 		t.Skip("end-to-end test builds and runs the binary")
 	}
 	bin := buildCLI(t)
-	dir := t.TempDir()
+	dir := tempDir(t)
 	cfgPath := filepath.Join(dir, "config.toml")
 	env := append(os.Environ(),
 		"CODYPASTE_CONFIG="+cfgPath,
@@ -372,11 +378,11 @@ func TestOfflineEndToEnd(t *testing.T) {
 		t.Fatalf("history: code=%d out=%s err=%s", history.code, history.stdout, history.stderr)
 	}
 
-	// Premium gating: free diff fails closed, a fresh plan cache succeeds.
+	// Premium gating: free diff fails closed, a signed lease unlocks Pro.
 	if res := runCLI(t, bin, env, dir, 30*time.Second, "diff", "--json"); res.code != 9 || !strings.Contains(res.stdout, `"premium":true`) {
 		t.Fatalf("free diff: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
 	}
-	writePlanForDir(t, dir)
+	env = append(env, writePlanForDir(t, dir)...)
 	if res := runCLI(t, bin, env, dir, 30*time.Second, "diff", "--json"); res.code != 0 || !strings.Contains(res.stdout, `"event":"diff"`) {
 		t.Fatalf("pro diff: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
 	}
@@ -810,9 +816,11 @@ func runTLSHostScenario(t *testing.T, bin string, env []string, dir string) {
 	if got := readFileString(t, peerFile); got != "tls shared\n" {
 		t.Fatalf("tls peer content = %q", got)
 	}
-	// Without the trust anchor the certificate must be rejected (exit 4).
-	if res := runCLI(t, bin, env, dir, 30*time.Second, "device", "ping", "tlsdev", "--json"); res.code != 4 {
-		t.Fatalf("untrusted TLS relay: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
+	// Without the CA file the fingerprint rule still verifies the relay: the
+	// certificate must carry the pinned device key, so a CLI peer needs no
+	// trust-anchor file at all.
+	if res := runCLI(t, bin, env, dir, 30*time.Second, "device", "ping", "tlsdev", "--json"); res.code != 0 {
+		t.Fatalf("fingerprint-trusted TLS relay: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
 	}
 	if res := runCLI(t, bin, tlsEnv, dir, 30*time.Second, "leave", "--json"); res.code != 0 {
 		t.Fatalf("tls leave: code=%d out=%s err=%s", res.code, res.stdout, res.stderr)
@@ -887,22 +895,40 @@ func drainLines(r io.Reader, mu *sync.Mutex, logs *bytes.Buffer, ch chan<- map[s
 	}
 }
 
-// writePlanForDir writes a Pro entitlement cache next to config.toml.
-func writePlanForDir(t *testing.T, dir string) {
+// writeLeaseForDir signs and stores a Pro plan lease bound to this device and
+// returns the env entries the CLI needs to trust the fixture's key. It mirrors
+// what the hosted API does: sign with a key whose public half is pinned by the
+// client (via CODYPASTE_PLAN_VERIFY_KEYS here). The lease unlocks Pro features
+// offline; a hand-edited entitlements cache unlocks nothing. The key env is
+// also set in this process so in-process commands trust the fixture too.
+func writeLeaseForDir(t *testing.T, dir string, mutate func(*entitlements.PlanLease)) []string {
 	t.Helper()
-	payload := map[string]any{
-		"plan":      "pro",
-		"source":    "cache",
-		"fetchedAt": time.Now().UTC().Format(time.RFC3339),
-		"limits": map[string]any{
-			"bind_files": 50, "history_days": 30, "snapshots": 100,
-			"concurrent_serves": 4, "lease_hours": 8, "peers_per_serve": 50,
-			"sandbox": "container",
-		},
-		"features": map[string]bool{"diff": true, "restore": true, "import": true, "watch": true, "sandbox": true},
-	}
-	raw, _ := json.MarshalIndent(payload, "", "  ")
-	if err := os.WriteFile(filepath.Join(dir, "entitlements.json"), raw, 0o600); err != nil {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
 		t.Fatal(err)
 	}
+	const kid = "test-k1"
+	lease, err := entitlements.ProLeaseTemplate(dir, time.Now(), 8*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mutate != nil {
+		mutate(&lease)
+	}
+	token, err := entitlements.SignPlanLease(priv, kid, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := entitlements.SavePlanLease(dir, token); err != nil {
+		t.Fatal(err)
+	}
+	entry := fmt.Sprintf("CODYPASTE_PLAN_VERIFY_KEYS={%q:%q}", kid, base64.StdEncoding.EncodeToString(pub))
+	t.Setenv("CODYPASTE_PLAN_VERIFY_KEYS", entry[len("CODYPASTE_PLAN_VERIFY_KEYS="):])
+	return []string{entry}
+}
+
+// writePlanForDir is the legacy name kept for readability at call sites; it
+// now writes a signed lease instead of a hand-editable cache.
+func writePlanForDir(t *testing.T, dir string) []string {
+	return writeLeaseForDir(t, dir, nil)
 }

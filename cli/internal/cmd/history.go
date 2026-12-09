@@ -18,6 +18,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/thesubh213/codypaste/cli/internal/api"
 	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/config"
 	"github.com/thesubh213/codypaste/cli/internal/diff"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/fsutil"
@@ -456,7 +457,15 @@ func newRestoreCmd(g *Globals) *cobra.Command {
 				if info, serr := os.Stat(targetFile); serr == nil {
 					mode = info.Mode().Perm()
 				}
-				if err := fsutil.WriteFileAtomic(targetFile, []byte(text), mode); err != nil {
+				// Keep the file's encoding, byte order, BOM, and line endings;
+				// writing the canonical text verbatim would turn a UTF-16/CRLF
+				// file into plain UTF-8/LF.
+				limit := int64(config.DefaultMaxBytes)
+				if cfg, cerr := g.Config(); cerr == nil {
+					limit = cfg.File.Sync.MaxFileBytes
+				}
+				data := syncfile.EncodeForFile(targetFile, text, "auto", "auto", limit)
+				if err := fsutil.WriteFileAtomic(targetFile, data, mode); err != nil {
 					return exitcode.Refusedf("cannot write %s: %v", targetFile, err)
 				}
 			}
@@ -1028,8 +1037,10 @@ func loadIgnoreFile(root string) []string {
 	return nil
 }
 
-// partitionSyncable drops binary and unreadable files. With strict, the first
-// refusal stops the command so a caller can see exactly what failed.
+// partitionSyncable drops binary and unreadable files, plus text files whose
+// encoding cannot be determined without an explicit --encoding (BOM-less UTF-16
+// outside the automatic detector's reach). With strict, the first refusal stops
+// the command so a caller can see exactly what failed.
 func partitionSyncable(paths []string, strict bool) ([]string, []string, error) {
 	keep := make([]string, 0, len(paths))
 	var skipped []string
@@ -1045,6 +1056,16 @@ func partitionSyncable(paths []string, strict bool) ([]string, []string, error) 
 		if syncfile.LooksBinary(raw) {
 			if strict {
 				return nil, nil, exitcode.Constraintf("%s is binary; remove it from the glob or drop --strict", p)
+			}
+			skipped = append(skipped, p)
+			continue
+		}
+		// A text file that auto-detection cannot decode needs an explicit
+		// --encoding, which `watch` cannot apply per file. Skip it instead of
+		// failing the whole session.
+		if _, _, ierr := syncfile.Inspect(raw, "auto", "auto", 5*1024*1024); ierr != nil {
+			if strict {
+				return nil, nil, exitcode.Constraintf("%s: %v", p, ierr)
 			}
 			skipped = append(skipped, p)
 			continue

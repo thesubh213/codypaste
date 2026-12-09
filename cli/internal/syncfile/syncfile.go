@@ -1160,6 +1160,22 @@ func Fingerprint(text string) string {
 	return fmt.Sprintf("%x", sum)
 }
 
+// EncodeForFile converts canonical text into the encoding, byte order, BOM,
+// and line endings of the file at path, so a write outside a live bridge (an
+// offline snapshot restore) keeps the file's format. A missing or undecodable
+// file falls back to plain UTF-8 with LF, which is what a new file gets.
+func EncodeForFile(path, text string, lineEndings, encoding string, max int64) []byte {
+	raw, _, err := readFile(path, max)
+	if err != nil {
+		return []byte(text)
+	}
+	_, enc, ierr := Inspect(raw, lineEndings, encoding, max)
+	if ierr != nil {
+		return []byte(text)
+	}
+	return Encode(text, enc)
+}
+
 // Description is the full, human-readable result of inspecting a file.
 type Description struct {
 	Path         string `json:"path"`
@@ -1395,6 +1411,11 @@ func LooksBinary(raw []byte) bool {
 	if detectBOMLessUTF16(raw) != "" {
 		return false
 	}
+	// BOM-less UTF-16 that missed automatic detection is still text; a batch
+	// binder must not reject it as binary and must not silently mangle it.
+	if looksLikeUTF16(raw) {
+		return false
+	}
 	if bytes.IndexByte(raw, 0) >= 0 {
 		return true
 	}
@@ -1448,8 +1469,82 @@ func binaryError(raw []byte) error {
 			"file looks like a %s (binary); CodyPaste syncs text files — join without --file to view the room, or convert it to UTF-8/UTF-16",
 			kind)
 	}
+	if looksLikeUTF16(raw) {
+		return exitcode.Constraintf(
+			"file contains NUL bytes but is consistent with BOM-less UTF-16 (%s); pass --encoding utf-16le or utf-16be to sync it",
+			likelyUTF16Order(raw))
+	}
 	return exitcode.Constraintf(
 		"file contains NUL bytes (binary); CodyPaste syncs text files — join without --file to view the room")
+}
+
+// looksLikeUTF16 reports whether the bytes could be BOM-less UTF-16 even though
+// the content is not ASCII-heavy enough for automatic detection. A NUL-count
+// heuristic misses scripts such as CJK, where neither byte of a code unit is
+// usually zero, so the test decodes both byte orders and accepts the file when
+// one yields mostly printable text with no control noise.
+func looksLikeUTF16(raw []byte) bool {
+	if len(raw) < 4 {
+		return false
+	}
+	sample := raw
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if len(sample)%2 != 0 {
+		sample = sample[:len(sample)-1]
+	}
+	if len(sample) < 4 {
+		return false
+	}
+	return utf16DecodesAsText(sample, "le") || utf16DecodesAsText(sample, "be")
+}
+
+// utf16DecodesAsText decodes the sample in one byte order and requires the
+// result to look like prose: few control characters, no replacement noise, and
+// at least one letter, digit, or punctuation mark.
+func utf16DecodesAsText(raw []byte, order string) bool {
+	text, err := decodeUTF16(raw, order)
+	if err != nil {
+		return false
+	}
+	if text == "" {
+		return false
+	}
+	runes := []rune(text)
+	printable, control := 0, 0
+	for _, r := range runes {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r':
+			printable++
+		case r < 0x20 || (r >= 0x7F && r < 0xA0):
+			control++
+		case r == 0xFFFD:
+			control++
+		default:
+			printable++
+		}
+	}
+	// Real text is overwhelmingly printable. Binary data that happens to
+	// survive the surrogate walk shows up as a mass of control code points.
+	return printable*100 >= len(runes)*95 && printable > 0
+}
+
+// likelyUTF16Order names the byte order that decodes as text best.
+func likelyUTF16Order(raw []byte) string {
+	sample := raw
+	if len(sample) > 8192 {
+		sample = sample[:8192]
+	}
+	if len(sample)%2 != 0 {
+		sample = sample[:len(sample)-1]
+	}
+	leOK := utf16DecodesAsText(sample, "le")
+	beOK := utf16DecodesAsText(sample, "be")
+	if beOK && !leOK {
+		return "BE"
+	}
+	return "LE"
 }
 
 func readFile(path string, max int64) ([]byte, os.FileMode, error) {

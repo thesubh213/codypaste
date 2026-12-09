@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/store"
 )
@@ -25,7 +26,7 @@ func writeGoProgram(t *testing.T, dir, name, body string) string {
 }
 
 func TestRunExitCodeEnvStdinNoShare(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	// `go run` itself reports a non-zero child as exit 1, so use a shell
 	// script to prove the CLI propagates the interpreter's real exit code.
 	exitScript := filepath.Join(dir, "exit3.cmd")
@@ -37,21 +38,21 @@ func TestRunExitCodeEnvStdinNoShare(t *testing.T) {
 	if err := os.WriteFile(exitScript, []byte(scriptBody), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "run", exitScript, "--language", "shell", "--json")
 	if exitcode.CodeOf(err) != 3 || !strings.Contains(out, `"exitCode":3`) {
 		t.Fatalf("exit code propagation: code=%d out=%s err=%v", exitcode.CodeOf(err), out, err)
 	}
 
 	envSrc := writeGoProgram(t, dir, "env.go", "package main\nimport (\"fmt\";\"os\")\nfunc main(){ fmt.Println(os.Getenv(\"CP_EDGE\")) }\n")
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	out, err = captureRoot(t, g2, "run", envSrc, "--env", "CP_EDGE=hello-edge", "--no-share", "--json")
 	if err != nil || !strings.Contains(out, "hello-edge") {
 		t.Fatalf("env forwarding: %q err=%v", out, err)
 	}
 
 	stdinSrc := writeGoProgram(t, dir, "stdin.go", "package main\nimport (\"fmt\";\"io\";\"os\")\nfunc main(){ b,_:=io.ReadAll(os.Stdin); fmt.Print(string(b)) }\n")
-	stdinFile, err := os.CreateTemp(t.TempDir(), "stdin-*")
+	stdinFile, err := os.CreateTemp(tempDir(t), "stdin-*")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestRunExitCodeEnvStdinNoShare(t *testing.T) {
 	}
 	oldStdin := os.Stdin
 	os.Stdin = stdinFile
-	g3 := globalsAt(t.TempDir())
+	g3 := globalsAt(tempDir(t))
 	out, err = captureRoot(t, g3, "run", stdinSrc, "--stdin", "--json")
 	os.Stdin = oldStdin
 	stdinFile.Close()
@@ -73,9 +74,9 @@ func TestRunExitCodeEnvStdinNoShare(t *testing.T) {
 }
 
 func TestRunTimeoutAndUnsupportedLanguage(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	slow := writeGoProgram(t, dir, "slow.go", "package main\nimport \"time\"\nfunc main(){ time.Sleep(1500*time.Millisecond) }\n")
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	start := time.Now()
 	out, err := captureRoot(t, g, "run", slow, "--timeout", "250ms", "--json")
 	if exitcode.CodeOf(err) != exitcode.Generic || err == nil || !strings.Contains(err.Error(), "timed out") {
@@ -86,14 +87,14 @@ func TestRunTimeoutAndUnsupportedLanguage(t *testing.T) {
 	}
 
 	rust := writeGoProgram(t, dir, "main.rs", "fn main() {}\n")
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "run", rust, "--language", "rust", "--json"); exitcode.CodeOf(err) != exitcode.Constraint {
 		t.Fatalf("compiled language should exit 7, got %v", err)
 	}
 }
 
 func TestImportExportEdges(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	writePlanForDir(t, dir)
 	g := globalsAt(dir)
 
@@ -120,14 +121,14 @@ func TestImportExportEdges(t *testing.T) {
 		t.Fatalf("dummy zip import: %v", err)
 	}
 
-	empty := globalsAt(t.TempDir())
-	if _, err := captureRoot(t, empty, "export", filepath.Join(t.TempDir(), "nothing.json"), "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
+	empty := globalsAt(tempDir(t))
+	if _, err := captureRoot(t, empty, "export", filepath.Join(tempDir(t), "nothing.json"), "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
 		t.Fatalf("empty export should exit 6, got %v", err)
 	}
 }
 
 func TestDevicePing(t *testing.T) {
-	srv := fakeRelayInfo(t, 1, "ed25519:abc")
+	srv := fakeRelayInfo(t, buildinfo.ContractVersion, "ed25519:abc")
 	defer srv.Close()
 	g, _ := deviceGlobals(t, srv.URL, "")
 	out, err := captureRoot(t, g, "device", "ping", "dev", "--json")
@@ -139,7 +140,7 @@ func TestDevicePing(t *testing.T) {
 			t.Fatalf("ping output lacks %q: %s", want, out)
 		}
 	}
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	if _, err := captureRoot(t, g2, "device", "ping", "ghost", "--json"); exitcode.CodeOf(err) != exitcode.NotFound {
 		t.Fatalf("unknown device ping: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestDevicePing(t *testing.T) {
 
 func TestDoctorBinaryAndClockSkew(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
-	dir := t.TempDir()
+	dir := tempDir(t)
 	bin := filepath.Join(dir, "binary.dat")
 	if err := os.WriteFile(bin, []byte("a\x00b"), 0o644); err != nil {
 		t.Fatal(err)
@@ -164,7 +165,7 @@ func TestDoctorBinaryAndClockSkew(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer skewed.Close()
-	g2 := globalsAt(t.TempDir())
+	g2 := globalsAt(tempDir(t))
 	g2.API = skewed.URL
 	g2.Insecure = true
 	out, err = captureRoot(t, g2, "doctor", "--json", "--net")
@@ -174,7 +175,7 @@ func TestDoctorBinaryAndClockSkew(t *testing.T) {
 }
 
 func TestCompletionOutput(t *testing.T) {
-	g := globalsAt(t.TempDir())
+	g := globalsAt(tempDir(t))
 	out, err := captureRoot(t, g, "completion", "bash")
 	if err != nil {
 		t.Fatalf("completion: %v", err)
@@ -185,7 +186,7 @@ func TestCompletionOutput(t *testing.T) {
 }
 
 func TestStatusAllShowsStoredSessions(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	st := store.New(dir)
 	if err := st.SaveSession(store.Session{ID: "STOREDALL1", File: "x.txt", Mode: "offline"}); err != nil {
 		t.Fatal(err)

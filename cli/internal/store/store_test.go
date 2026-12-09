@@ -7,7 +7,12 @@ import (
 
 func newStore(t *testing.T) *Store {
 	t.Helper()
-	return New(t.TempDir())
+	dir, err := os.MkdirTemp("", "codypaste-store-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return New(dir)
 }
 
 func TestSessionRoundTrip(t *testing.T) {
