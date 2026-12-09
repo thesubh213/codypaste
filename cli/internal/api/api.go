@@ -680,8 +680,9 @@ func (c *Client) LoginFlow(ctx context.Context, openBrowser func(string) error, 
 	loginURL := c.Base + "/v1/auth/cli?" + url.Values{"redirect": {redirect}, "state": {state}}.Encode()
 
 	type result struct {
-		token string
-		err   error
+		token    string
+		exchange bool
+		err      error
 	}
 	got := make(chan result, 1)
 	mux := http.NewServeMux()
@@ -718,7 +719,7 @@ func (c *Client) LoginFlow(ctx context.Context, openBrowser func(string) error, 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, "<!doctype html><title>Signed in</title><p>Signed in. You can close this tab and return to the terminal.")
 		select {
-		case got <- result{token: token}:
+		case got <- result{token: token, exchange: q.Get("exchange") == "1"}:
 		default:
 		}
 	})
@@ -747,7 +748,23 @@ func (c *Client) LoginFlow(ctx context.Context, openBrowser func(string) error, 
 		if res.err != nil {
 			return nil, exitcode.Authf("login failed: %v", res.err)
 		}
-		creds := &credentials.Credentials{Token: res.token, API: c.Base}
+		token := res.token
+		if res.exchange {
+			var ex struct {
+				Token string `json:"token"`
+			}
+			if err := c.do(ctx, http.MethodPost, "/v1/auth/exchange", map[string]string{
+				"code":  res.token,
+				"state": state,
+			}, &ex); err != nil {
+				return nil, err
+			}
+			if ex.Token == "" {
+				return nil, exitcode.Authf("login failed: API returned an empty session token")
+			}
+			token = ex.Token
+		}
+		creds := &credentials.Credentials{Token: token, API: c.Base}
 		if c.Store != nil {
 			if err := c.Store.Save(creds); err != nil {
 				return nil, exitcode.Refusedf("could not store credentials: %v", err)

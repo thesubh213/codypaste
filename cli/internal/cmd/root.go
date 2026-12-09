@@ -167,6 +167,15 @@ func (g *Globals) Entitlements() *entitlements.Manager {
 		m := entitlements.NewManager(cfg.Dir(), time.Duration(cfg.File.Entitlements.CacheTTLS)*time.Second)
 		if client, err := g.APIClient(); err == nil {
 			m.Fetcher = client.Entitlements
+			if client.LoggedIn() {
+				m.LeaseFetcher = func(ctx context.Context) (string, error) {
+					res, err := client.RefreshLease(ctx)
+					if err != nil {
+						return "", err
+					}
+					return res.Lease, nil
+				}
+			}
 		}
 		g.ents = m
 	})

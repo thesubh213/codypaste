@@ -1,0 +1,53 @@
+{
+  "free": {
+    "limits": {
+      "projects": 5,
+      "files_per_project": 20,
+      "bind_files": 1,
+      "concurrent_editors": 10,
+      "history_days": 7,
+      "snapshots": 5,
+      "concurrent_serves": 1,
+      "lease_hours": 4,
+      "peers_per_serve": 25,
+      "sandbox": "wasm"
+    },
+    "features": {
+      "audit_export": false,
+      "diff": false,
+      "guest_leases": false,
+      "import": false,
+      "multi_site": false,
+      "restore": false,
+      "sandbox": false,
+      "sso": false,
+      "watch": false
+    }
+  },
+  "pro": {
+    "limits": {
+      "projects": -1,
+      "files_per_project": 200,
+      "bind_files": 50,
+      "concurrent_editors": 50,
+      "history_days": 90,
+      "snapshots": 100,
+      "concurrent_serves": 4,
+      "lease_hours": 8,
+      "peers_per_serve": 50,
+      "sandbox": "container"
+    },
+    "features": {
+      "audit_export": false,
+      "diff": true,
+      "guest_leases": false,
+      "import": true,
+      "multi_site": false,
+      "restore": true,
+      "sandbox": true,
+      "sso": false,
+      "watch": true
+    }
+  }
+}
+

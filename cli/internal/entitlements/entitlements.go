@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/machineid"
 )
 
 // Limits mirror the server's limits object. Null means unlimited, represented
@@ -202,10 +204,14 @@ type Manager struct {
 	TTL  time.Duration
 	// Fetcher is supplied by the cloud client. It may be nil offline.
 	Fetcher func(context.Context) (*Entitlements, error)
+	// LeaseFetcher fetches a fresh signed plan lease token from the API when
+	// the stored lease is missing, within 1h of expiry, or past check-in.
+	LeaseFetcher func(context.Context) (string, error)
 	// now is a test hook; nil means time.Now.
 	now func() time.Time
 
-	cached *Entitlements
+	cached                  *Entitlements
+	lastLeaseRefreshAttempt time.Time
 }
 
 // NewManager builds a manager rooted at dir.
@@ -298,10 +304,79 @@ func (m *Manager) SaveLease(token string) error {
 	return SavePlanLease(m.Dir, token)
 }
 
+// VerifyAndSaveLease verifies token against the pinned publisher keys and this
+// device's fingerprint before writing plan.lease to disk, so an untrusted or
+// mismatched lease never replaces a valid one.
+func (m *Manager) VerifyAndSaveLease(token string) (*Entitlements, error) {
+	verifier, err := VerifierFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if verifier == nil {
+		return nil, errors.New("no plan verification keys are configured; no lease can be trusted")
+	}
+	now := m.nowFn()
+	fp, ferr := machineid.Fingerprint()
+	if ferr != nil {
+		fp = machineid.FingerprintOrHostname()
+	}
+	l, err := verifier.Verify(strings.TrimSpace(token), fp, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := SavePlanLease(m.Dir, strings.TrimSpace(token)); err != nil {
+		return nil, err
+	}
+	(&ClockGuard{Path: filepath.Join(m.Dir, ClockWatermarkFile)}).Saw(now)
+	e := l.Entitlements()
+	return &e, nil
+}
+
+// maybeRefreshLease refreshes plan.lease in the background of Current() when a
+// LeaseFetcher is wired, publisher keys exist, and the current lease is absent,
+// expired, within 1 hour of exp, or past its check-in timestamp.
+func (m *Manager) maybeRefreshLease(ctx context.Context) {
+	if m.LeaseFetcher == nil || ctx == nil {
+		return
+	}
+	now := m.nowFn()
+	if !m.lastLeaseRefreshAttempt.IsZero() && now.Sub(m.lastLeaseRefreshAttempt) < m.TTL {
+		return
+	}
+	verifier, err := VerifierFromEnv()
+	if err != nil || verifier == nil {
+		return
+	}
+	if !m.leaseNeedsRefresh(verifier, now) {
+		return
+	}
+	m.lastLeaseRefreshAttempt = now
+	if token, err := m.LeaseFetcher(ctx); err == nil && token != "" {
+		_, _ = m.VerifyAndSaveLease(token)
+	}
+}
+
+func (m *Manager) leaseNeedsRefresh(verifier *PlanVerifier, now time.Time) bool {
+	l, err := LoadPlanLease(m.Dir, verifier, now)
+	if err != nil {
+		return true
+	}
+	exp, err := time.Parse(time.RFC3339, l.EXP)
+	if err != nil || exp.Sub(now) <= time.Hour {
+		return true
+	}
+	checkin, err := time.Parse(time.RFC3339, l.CHECKIN)
+	if err != nil || now.After(checkin) {
+		return true
+	}
+	return false
+}
+
 // Current returns the freshest authoritative plan: a live server fetch within
 // the TTL, then the signed lease, then Free. The display cache is never a
 // decision input. A failed fetch is not fatal for non-gated work.
 func (m *Manager) Current(ctx context.Context) Entitlements {
+	m.maybeRefreshLease(ctx)
 	if m.cached != nil && m.cached.Source == "server" && time.Since(m.cached.FetchedAt) < m.TTL {
 		return *m.cached
 	}

@@ -3,6 +3,8 @@ package entitlements
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -22,9 +24,10 @@ import (
 // network trust, only a compiled-in key plus this explicit override.
 const PlanVerifyKeysEnv = "CODYPASTE_PLAN_VERIFY_KEYS"
 
-// DefaultPublisherKey is the base64 Ed25519 public key of the hosted API's
-// lease signer. It ships empty until the hosted API publishes its keypair;
-// deployments (and tests) set PlanVerifyKeysEnv meanwhile.
+// DefaultPublisherKey is the base64 Ed25519 public key (or a JSON object of
+// kid -> public key) of the hosted API's lease signer, injected at release
+// build time via -ldflags "-X ...DefaultPublisherKey=...". Deployments and
+// tests can override or supplement it via CODYPASTE_PLAN_VERIFY_KEYS.
 var DefaultPublisherKey = ""
 
 // LeaseFileName is the signed plan lease stored in the config directory.
@@ -77,15 +80,37 @@ type PlanVerifier struct {
 	Keys map[string]ed25519.PublicKey
 }
 
+// DerivedKeyID computes the deterministic key id ("ls1-<b64url>") for an
+// Ed25519 public key, matching the hosted API's keyID derivation.
+func DerivedKeyID(pub ed25519.PublicKey) string {
+	sum := sha256.Sum256(pub)
+	return "ls1-" + base64.RawURLEncoding.EncodeToString(sum[:8])
+}
+
+func decodePubKey(s string) (ed25519.PublicKey, error) {
+	s = strings.TrimSpace(s)
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if raw, err := enc.DecodeString(s); err == nil && len(raw) == ed25519.PublicKeySize {
+			return ed25519.PublicKey(raw), nil
+		}
+	}
+	return nil, errors.New("invalid Ed25519 public key")
+}
+
 // NewPlanVerifier builds a verifier from kid -> base64 public key pairs.
 func NewPlanVerifier(keys map[string]string) (*PlanVerifier, error) {
 	out := map[string]ed25519.PublicKey{}
 	for kid, b64 := range keys {
-		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
-		if err != nil || len(raw) != ed25519.PublicKeySize {
+		pub, err := decodePubKey(b64)
+		if err != nil {
 			return nil, fmt.Errorf("plan key %q is not a valid Ed25519 public key", kid)
 		}
-		out[kid] = ed25519.PublicKey(raw)
+		out[kid] = pub
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no plan verification keys configured")
@@ -93,18 +118,31 @@ func NewPlanVerifier(keys map[string]string) (*PlanVerifier, error) {
 	return &PlanVerifier{Keys: out}, nil
 }
 
-// VerifierFromEnv loads the trusted publisher keys: the environment override
-// first, then the compiled-in publisher key. No keys configured means no lease
-// is trusted, and the plan stays free.
+// VerifierFromEnv loads the trusted publisher keys: the compiled-in publisher
+// key (if any) plus any overrides in CODYPASTE_PLAN_VERIFY_KEYS. /v1/keys JWKS
+// is announcement-only; this loader never auto-trusts keys fetched over HTTP.
 func VerifierFromEnv() (*PlanVerifier, error) {
 	keys := map[string]string{}
-	if raw := strings.TrimSpace(os.Getenv(PlanVerifyKeysEnv)); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &keys); err != nil {
-			return nil, fmt.Errorf("%s is not a JSON object of kid -> public key: %w", PlanVerifyKeysEnv, err)
+	if def := strings.TrimSpace(DefaultPublisherKey); def != "" {
+		if strings.HasPrefix(def, "{") {
+			if err := json.Unmarshal([]byte(def), &keys); err != nil {
+				return nil, fmt.Errorf("DefaultPublisherKey is invalid JSON: %w", err)
+			}
+		} else {
+			keys["default"] = def
+			if pub, err := decodePubKey(def); err == nil {
+				keys[DerivedKeyID(pub)] = def
+			}
 		}
 	}
-	if DefaultPublisherKey != "" && keys["default"] == "" {
-		keys["default"] = DefaultPublisherKey
+	if raw := strings.TrimSpace(os.Getenv(PlanVerifyKeysEnv)); raw != "" {
+		envKeys := map[string]string{}
+		if err := json.Unmarshal([]byte(raw), &envKeys); err != nil {
+			return nil, fmt.Errorf("%s is not a JSON object of kid -> public key: %w", PlanVerifyKeysEnv, err)
+		}
+		for k, v := range envKeys {
+			keys[k] = v
+		}
 	}
 	if len(keys) == 0 {
 		return nil, nil
@@ -322,26 +360,7 @@ func randomJTI() string {
 
 // subtleNotEqual is a constant-time equality check for the device binding.
 func subtleNotEqual(a, b string) bool {
-	return subtleCompare(a, b) != 1
-}
-
-func subtleCompare(a, b string) int {
-	if len(a) != len(b) {
-		// Still touch every byte before reporting length differences.
-		d := 0
-		for i := range a {
-			d |= int(a[i] ^ b[i%len(b)])
-		}
-		return d
-	}
-	var d byte
-	for i := 0; i < len(a); i++ {
-		d |= a[i] ^ b[i]
-	}
-	if d == 0 {
-		return 1
-	}
-	return 0
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) != 1
 }
 
 func mustParseTime(s string) time.Time {

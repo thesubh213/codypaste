@@ -87,11 +87,8 @@ func leaseRefresh(g *Globals) *cobra.Command {
 				return cerr
 			}
 			m := entitlements.NewManager(cfg.Dir(), 0)
-			if err := m.SaveLease(res.Lease); err != nil {
-				return exitcode.Refusedf("cannot store the lease: %v", err)
-			}
-			// The stored lease must verify before we claim success.
-			e, verr := m.LoadLease()
+			// Verify the returned lease before writing it to disk.
+			e, verr := m.VerifyAndSaveLease(res.Lease)
 			if verr != nil {
 				return exitcode.Refusedf("the lease the API returned does not verify against the pinned publisher key: %v", verr)
 			}

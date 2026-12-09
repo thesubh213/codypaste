@@ -13,6 +13,7 @@
 #   RELEASE_SIGNING_KEY=/path/to/ed25519-private.pem
 #   RELEASE_PUBLIC_KEY=<base64 Ed25519 public key>
 #   RELEASE_BASE=https://github.com/<owner>/<repo>/releases/download
+#   PLAN_VERIFY_KEY=<base64 Ed25519 lease publisher public key (or JSON kid map)>
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -33,6 +34,9 @@ mkdir -p "$OUT"
 TARGETS="linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64"
 
 LDFLAGS="-s -w -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version=${VERSION} -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Commit=${COMMIT} -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Date=${DATE}"
+if [ -n "${PLAN_VERIFY_KEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X github.com/thesubh213/codypaste/cli/internal/entitlements.DefaultPublisherKey=${PLAN_VERIFY_KEY}"
+fi
 
 echo "building ${VERSION} (${COMMIT})"
 for target in $TARGETS; do

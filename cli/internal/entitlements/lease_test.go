@@ -250,3 +250,32 @@ func TestKeyJSONRoundTrip(t *testing.T) {
 		t.Fatalf("env-loaded verifier refused a valid lease: %v", err)
 	}
 }
+
+func TestDefaultPublisherKeyMatchesDerivedKID(t *testing.T) {
+	t.Setenv(PlanVerifyKeysEnv, "")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := DefaultPublisherKey
+	t.Cleanup(func() { DefaultPublisherKey = old })
+	DefaultPublisherKey = base64.StdEncoding.EncodeToString(pub)
+
+	v, err := VerifierFromEnv()
+	if err != nil || v == nil {
+		t.Fatalf("VerifierFromEnv = %+v err=%v", v, err)
+	}
+	dir := t.TempDir()
+	now := time.Now()
+	l, err := ProLeaseTemplate(dir, now, 8*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := SignPlanLease(priv, DerivedKeyID(pub), l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.Verify(token, l.FP, now); err != nil {
+		t.Fatalf("compiled-in DefaultPublisherKey did not match DerivedKeyID: %v", err)
+	}
+}

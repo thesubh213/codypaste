@@ -2,8 +2,12 @@ package cmd
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +19,7 @@ import (
 	"time"
 
 	"github.com/thesubh213/codypaste/cli/internal/client"
+	"github.com/thesubh213/codypaste/cli/internal/entitlements"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/identity"
 	"github.com/thesubh213/codypaste/cli/internal/output"
@@ -263,6 +268,70 @@ func TestAuthLoginAndLogout(t *testing.T) {
 	out, err = captureRoot(t, g3, "auth", "logout", "--json")
 	if err != nil || !strings.Contains(out, `"event":"signed_out"`) {
 		t.Fatalf("logout: %q err=%v", out, err)
+	}
+}
+
+func TestAuthLoginAutoRefreshesLease(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := entitlements.DerivedKeyID(pub)
+	t.Setenv(entitlements.PlanVerifyKeysEnv, fmt.Sprintf(`{%q:%q}`, kid, base64.StdEncoding.EncodeToString(pub)))
+
+	dir := tempDir(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/me", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"userId": "U9", "email": "pro@example.test", "name": "Pro", "plan": "pro",
+		})
+	})
+	mux.HandleFunc("/v1/leases", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			FP string `json:"fp"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		l, _ := entitlements.ProLeaseTemplate(dir, time.Now(), 8*time.Hour)
+		l.FP = body.FP
+		tok, _ := entitlements.SignPlanLease(priv, kid, l)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"lease":     tok,
+			"plan":      "pro",
+			"expiresAt": l.EXP,
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	old := openURL
+	t.Cleanup(func() { openURL = old })
+	openURL = func(loginURL string) error {
+		u, _ := url.Parse(loginURL)
+		q := u.Query()
+		redirect, _ := url.Parse(q.Get("redirect"))
+		rq := redirect.Query()
+		rq.Set("state", q.Get("state"))
+		rq.Set("code", "pro-token")
+		redirect.RawQuery = rq.Encode()
+		go func() {
+			if resp, err := http.Get(redirect.String()); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}
+
+	g := globalsAt(dir)
+	g.API = srv.URL
+	g.Insecure = true
+	out, err := captureRoot(t, g, "auth", "login", "--json")
+	if err != nil || !strings.Contains(out, `"leaseExpiresAt"`) {
+		t.Fatalf("auth login did not auto-refresh lease: out=%q err=%v", out, err)
+	}
+	m := entitlements.NewManager(dir, 0)
+	if e, lerr := m.LoadLease(); lerr != nil || e.Plan != "pro" || !e.Feature("diff") {
+		t.Fatalf("stored lease after login = %+v err=%v", e, lerr)
 	}
 }
 

@@ -42,6 +42,8 @@ jobs:
         run: go test ./... -count=1
 
       - name: build artifacts
+        env:
+          PLAN_VERIFY_KEY: ${{ vars.CODYPASTE_PLAN_VERIFY_KEY }}
         run: bash ./scripts/release.sh "$TAG"
 
       - name: verify the SBOM parses

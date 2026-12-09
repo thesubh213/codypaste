@@ -250,6 +250,54 @@ func TestLoginFlowRejectsWrongState(t *testing.T) {
 	}
 }
 
+func TestLoginFlowExchangesCode(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/auth/exchange", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST", http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Code  string `json:"code"`
+			State string `json:"state"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Code != "one-time-code" || body.State == "" {
+			http.Error(w, "bad exchange", http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"token": "exchanged-session-token"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	c := testClient(t, srv.URL)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	creds, err := c.LoginFlow(ctx, func(loginURL string) error {
+		u, _ := url.Parse(loginURL)
+		q := u.Query()
+		redirect, _ := url.Parse(q.Get("redirect"))
+		rq := redirect.Query()
+		rq.Set("state", q.Get("state"))
+		rq.Set("code", "one-time-code")
+		rq.Set("exchange", "1")
+		redirect.RawQuery = rq.Encode()
+		go func() {
+			if resp, err := http.Get(redirect.String()); err == nil {
+				resp.Body.Close()
+			}
+		}()
+		return nil
+	}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if creds.Token != "exchanged-session-token" {
+		t.Fatalf("exchanged token = %q", creds.Token)
+	}
+}
+
 func itoa(n int) string {
 	const digits = "0123456789"
 	if n == 0 {

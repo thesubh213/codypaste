@@ -799,6 +799,17 @@ func newAuthCmd(g *Globals) *cobra.Command {
 					_ = cs.Save(creds)
 				}
 			}
+			// Best-effort lease fetch right after login: verify against pinned
+			// publisher keys before storing. Failure is non-fatal (for example,
+			// local dev or servers without lease signing keys).
+			if cfg, cerr := g.Config(); cerr == nil {
+				if res, lerr := client.RefreshLease(ctx); lerr == nil {
+					m := entitlements.NewManager(cfg.Dir(), 0)
+					if e, verr := m.VerifyAndSaveLease(res.Lease); verr == nil {
+						fields["leaseExpiresAt"] = e.ExpiresAt.UTC().Format(time.RFC3339)
+					}
+				}
+			}
 			out.Result("signed_in", fields)
 			if !g.JSON {
 				out.Human("%s signed in%s", out.Green("✓"), func() string {

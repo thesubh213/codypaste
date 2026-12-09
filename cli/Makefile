@@ -7,11 +7,13 @@ VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 EXE     ?= $(if $(filter windows,$(shell go env GOOS)),.exe,)
+PLAN_VERIFY_KEY ?=
 
 LDFLAGS = -s -w \
 	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version=$(VERSION) \
 	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Commit=$(COMMIT) \
-	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Date=$(DATE)
+	-X github.com/thesubh213/codypaste/cli/internal/buildinfo.Date=$(DATE) \
+	$(if $(PLAN_VERIFY_KEY),-X github.com/thesubh213/codypaste/cli/internal/entitlements.DefaultPublisherKey=$(PLAN_VERIFY_KEY))
 
 .PHONY: build test vet race lint static release clean fmt
 
