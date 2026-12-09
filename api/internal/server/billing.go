@@ -479,6 +479,10 @@ func firstNonEmpty(vals ...string) string {
 // handleBillingPlans answers the plan table (no auth; it is public pricing).
 func (s *Server) handleBillingPlans(w http.ResponseWriter, r *http.Request) {
 	rid := requestID(r)
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeProblem(w, rid, http.StatusMethodNotAllowed, codeValidation, "GET required")
+		return
+	}
 	type planRow struct {
 		ID           string          `json:"id"`
 		Name         string          `json:"name"`
@@ -534,6 +538,10 @@ func (s *Server) handleBillingCheckout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := user(r)
+	if u == nil {
+		writeProblem(w, rid, http.StatusUnauthorized, codeUnauthorized, "sign in first")
+		return
+	}
 	var body struct {
 		Plan string `json:"plan"`
 	}
@@ -567,6 +575,10 @@ func (s *Server) handleBillingPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := user(r)
+	if u == nil {
+		writeProblem(w, rid, http.StatusUnauthorized, codeUnauthorized, "sign in first")
+		return
+	}
 	if !s.billing.Available() {
 		writeProblem(w, rid, http.StatusServiceUnavailable, codeValidation, "no payment gateway is configured on this deployment")
 		return

@@ -180,8 +180,8 @@ func TestRelayHTTPBasics(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || !strings.Contains(string(body), "TESTRELAY01") {
-		t.Fatalf("healthz = %d %s", resp.StatusCode, body)
+	if resp.StatusCode != 200 || strings.Contains(string(body), "TESTRELAY01") {
+		t.Fatalf("healthz must answer liveness without leaking the session id = %d %s", resp.StatusCode, body)
 	}
 
 	resp, err = client.Get(srv.URL() + "/")

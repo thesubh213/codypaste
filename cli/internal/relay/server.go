@@ -120,6 +120,41 @@ type Info struct {
 	DocsHidden bool `json:"docsHidden,omitempty"`
 	// SealRequired reports that sync frames must be app-layer sealed.
 	SealRequired bool `json:"sealRequired"`
+	// Stats carries operational counters for authorized callers only; it is
+	// withheld from anonymous /relay-info responses like document metadata.
+	Stats *StatsView `json:"stats,omitempty"`
+}
+
+// StatsView is the relay's cumulative traffic counters since start. Counts
+// are monotonic and process-local; they reset on restart.
+type StatsView struct {
+	FramesIn          int64 `json:"framesIn"`
+	SyncFramesIn      int64 `json:"syncFramesIn"`
+	Step1Served       int64 `json:"step1Served"`
+	RateLimited       int64 `json:"rateLimited"`
+	ChatMessages      int64 `json:"chatMessages"`
+	ChatPersistErrors int64 `json:"chatPersistErrors"`
+}
+
+// relayStats is the atomic counter backing StatsView.
+type relayStats struct {
+	framesIn          atomic.Int64
+	syncFramesIn      atomic.Int64
+	step1Served       atomic.Int64
+	rateLimited       atomic.Int64
+	chatMessages      atomic.Int64
+	chatPersistErrors atomic.Int64
+}
+
+func (st *relayStats) view() StatsView {
+	return StatsView{
+		FramesIn:          st.framesIn.Load(),
+		SyncFramesIn:      st.syncFramesIn.Load(),
+		Step1Served:       st.step1Served.Load(),
+		RateLimited:       st.rateLimited.Load(),
+		ChatMessages:      st.chatMessages.Load(),
+		ChatPersistErrors: st.chatPersistErrors.Load(),
+	}
 }
 
 // DocInfo describes one document.
@@ -225,6 +260,8 @@ type Server struct {
 	stopOnce      sync.Once
 	tlsInfo       *TLSMaterial
 	chatLog       *chatRing
+	chatHist      *chatHistoryFile
+	stats         relayStats
 	// ttlTimer enforces expires; ExtendTTL resets it so an extension actually
 	// postpones the stop instead of only moving the reported deadline.
 	ttlTimer *time.Timer
@@ -390,6 +427,24 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 		s.docs[dc.ID] = ds
+	}
+	// Chat history rides along with spill durability: when a spill directory
+	// is configured, the bounded chat ring is persisted as JSONL next to the
+	// spill logs and reloaded here, so a host restart does not erase the
+	// room's conversation for late joiners and the browser page.
+	if cfg.SpillDir != "" {
+		key := cfg.SpillKey
+		if key == "" {
+			key = cfg.SessionID
+		}
+		hist, past, herr := openChatHistory(cfg.SpillDir, key)
+		if herr != nil {
+			return nil, herr
+		}
+		s.chatHist = hist
+		for _, m := range past {
+			s.chatLog.add(m)
+		}
 	}
 	return s, nil
 }
@@ -579,9 +634,7 @@ func (s *Server) Rename(name string) error {
 	if name == "" {
 		return fmt.Errorf("a room name cannot be empty")
 	}
-	if len(name) > 64 {
-		name = name[:64]
-	}
+	name = truncateRunes(name, 64)
 	s.mu.Lock()
 	s.cfg.SessionName = name
 	s.mu.Unlock()
@@ -666,6 +719,8 @@ func (s *Server) Info() Info {
 		URLs:         append([]string(nil), s.urls...),
 		SealRequired: !s.cfg.AllowPlaintext,
 	}
+	stats := s.stats.view()
+	inf.Stats = &stats
 	if len(s.urls) > 0 {
 		inf.JoinURL = strings.TrimSuffix(s.urls[0], "/") + "/"
 	}
@@ -680,7 +735,22 @@ func (s *Server) Info() Info {
 		inf.Fingerprint = s.inf.Fingerprint()
 	}
 	inf.Docs = make([]DocInfo, 0, len(s.docs))
+	// Iterate in configuration order so the first listed document is always
+	// the primary one (map iteration order is randomized).
+	ordered := make([]*docState, 0, len(s.docs))
+	seen := make(map[string]bool, len(s.docs))
+	for _, dc := range s.cfg.Docs {
+		if d, ok := s.docs[dc.ID]; ok && !seen[dc.ID] {
+			ordered = append(ordered, d)
+			seen[dc.ID] = true
+		}
+	}
 	for _, d := range s.docs {
+		if !seen[d.id] {
+			ordered = append(ordered, d)
+		}
+	}
+	for _, d := range ordered {
 		d.mu.Lock()
 		peers := len(d.peers)
 		d.mu.Unlock()
@@ -713,8 +783,13 @@ func (s *Server) DocIDs() []string {
 	return out
 }
 
-// PrimaryDoc returns the first document id.
+// PrimaryDoc returns the first document id in configuration order. Map
+// iteration order is randomized in Go, so scanning the map would make the
+// "primary" document change between calls on multi-document relays.
 func (s *Server) PrimaryDoc() string {
+	if len(s.cfg.Docs) > 0 {
+		return s.cfg.Docs[0].ID
+	}
 	for id := range s.docs {
 		return id
 	}
@@ -771,7 +846,7 @@ func (s *Server) Members(docID string) []protocol.Peer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := make([]protocol.Peer, 0, len(s.peers)+1)
-	out = append(out, protocol.Peer{ID: "host", Name: s.cfg.HostName, Kind: "host", Role: RoleEditor})
+	out = append(out, protocol.Peer{ID: "host", Name: s.cfg.HostName, Kind: "host", Role: RoleEditor, JoinedAt: s.started.UTC().Format(time.RFC3339)})
 	seen := map[string]bool{"host": true}
 	for p := range s.peers {
 		if docID != "" && p.docID != docID {
@@ -785,7 +860,15 @@ func (s *Server) Members(docID string) []protocol.Peer {
 		if role == "" {
 			role = s.cfg.DefaultRole
 		}
-		out = append(out, protocol.Peer{ID: p.id, Name: name, Kind: "cli", Role: role, Typing: typing, Editing: editing})
+		joinedAt, lastSeen := p.presenceTimes()
+		peer := protocol.Peer{ID: p.id, Name: name, Kind: "cli", Role: role, Typing: typing, Editing: editing}
+		if !joinedAt.IsZero() {
+			peer.JoinedAt = joinedAt.UTC().Format(time.RFC3339)
+		}
+		if !lastSeen.IsZero() {
+			peer.LastSeen = lastSeen.UTC().Format(time.RFC3339)
+		}
+		out = append(out, peer)
 	}
 	return out
 }
@@ -900,8 +983,9 @@ func (s *Server) NewPairToken() (string, time.Time) {
 // ------- HTTP handlers -------
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	// Liveness only: the unauthenticated probe leaks no session identifier.
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "session": s.cfg.SessionID})
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func (s *Server) allowRead(w http.ResponseWriter, r *http.Request) bool {
@@ -927,6 +1011,7 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 		info.Docs = nil
 		info.Peers = 0
 		info.DocsHidden = true
+		info.Stats = nil
 	}
 	_ = json.NewEncoder(w).Encode(info)
 }
@@ -965,7 +1050,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "offline relay has no PIN set; join with the room PIN to obtain a device token")
 		return
 	}
-	if currPin != "" && req.Pin != currPin {
+	if currPin != "" && !pinEqual(req.Pin, currPin) {
 		s.limiter.Fail(ip, time.Now())
 		writeError(w, http.StatusUnauthorized, "incorrect PIN")
 		return
@@ -1045,7 +1130,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many PIN attempts; try again in %s", wait.Round(time.Second)))
 			return
 		}
-		if req.Pin == currPin {
+		if pinEqual(req.Pin, currPin) {
 			authorized = true
 			s.limiter.Success(ip)
 		} else {
@@ -1153,28 +1238,75 @@ func (s *Server) handleControlDisabled(w http.ResponseWriter, r *http.Request) {
 // ------- WebSocket -------
 
 type peer struct {
-	conn      *websocket.Conn
-	wmu       sync.Mutex
-	mu        sync.RWMutex
-	doc       *docState
-	docID     string
-	id        string
-	name      string
-	role      string
-	remote    string
-	authToken string
-	ch        *seal.Channel
-	send      chan []byte
-	done      chan struct{}
-	queued    atomic.Int64
-	closed    atomic.Bool
-	typing    bool
-	editing   int
-	clientID  uint32
-	awareness uint32
-	leaseExp  time.Time
-	readOnly  bool
+	conn       *websocket.Conn
+	wmu        sync.Mutex
+	mu         sync.RWMutex
+	doc        *docState
+	docID      string
+	id         string
+	name       string
+	role       string
+	remote     string
+	authToken  string
+	ch         *seal.Channel
+	send       chan []byte
+	done       chan struct{}
+	queued     atomic.Int64
+	closed     atomic.Bool
+	typing     bool
+	editing    int
+	clientID   uint32
+	awareness  uint32
+	leaseExp   time.Time
+	leaseTimer *time.Timer
+	readOnly   bool
+	joinedAt   time.Time
+	lastSeen   time.Time
+	// syncTokens/syncLast implement the per-peer sync frame rate limit. They
+	// are touched only by this peer's read goroutine, so they need no lock.
+	syncTokens float64
+	syncLast   time.Time
 }
+
+// touch records inbound activity for presence reporting.
+func (p *peer) touch() {
+	p.mu.Lock()
+	p.lastSeen = time.Now()
+	p.mu.Unlock()
+}
+
+// presenceTimes returns the join and last-activity instants under the lock.
+func (p *peer) presenceTimes() (joinedAt, lastSeen time.Time) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.joinedAt, p.lastSeen
+}
+
+// allowSync consumes one sync-frame token, refilling at syncRefillPerSec up
+// to syncBurst. It bounds the CPU a single peer can make the relay spend on
+// state-vector replies and update application.
+func (p *peer) allowSync(now time.Time) bool {
+	if p.syncLast.IsZero() {
+		p.syncLast = now
+		p.syncTokens = syncBurst
+	}
+	p.syncTokens += now.Sub(p.syncLast).Seconds() * syncRefillPerSec
+	if p.syncTokens > syncBurst {
+		p.syncTokens = syncBurst
+	}
+	p.syncLast = now
+	if p.syncTokens < 1 {
+		return false
+	}
+	p.syncTokens--
+	return true
+}
+
+const (
+	syncBurst        = 300
+	syncRefillPerSec = 150
+	syncRateLimitMsg = "sync rate limit exceeded; slow down"
+)
 
 // profile returns the mutable presence fields under the peer lock.
 func (p *peer) profile() (name, role string, typing bool, editing int) {
@@ -1194,7 +1326,7 @@ func (p *peer) applyPresence(name string, typing bool, editing int, clientID, cl
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if name != "" {
-		p.name = name
+		p.name = truncateRunes(name, 64)
 	}
 	p.typing = typing
 	p.editing = editing
@@ -1221,17 +1353,23 @@ func (p *peer) enqueue(frame []byte) bool {
 		return false
 	default:
 	}
-	if p.queued.Load()+int64(len(frame)) > 4*1024*1024 {
+	// Charge the frame before handing it to the writer: charging after the
+	// channel send let concurrent broadcasters each pass the limit check
+	// before any of them was counted.
+	n := p.queued.Add(int64(len(frame)))
+	if n > 4*1024*1024 {
+		p.queued.Add(-int64(len(frame)))
 		p.closeWith(websocket.StatusPolicyViolation, "outbound buffer exceeded")
 		return false
 	}
 	select {
 	case p.send <- frame:
-		p.queued.Add(int64(len(frame)))
 		return true
 	case <-p.done:
+		p.queued.Add(-int64(len(frame)))
 		return false
 	default:
+		p.queued.Add(-int64(len(frame)))
 		p.closeWith(websocket.StatusPolicyViolation, "outbound buffer exceeded")
 		return false
 	}
@@ -1247,6 +1385,9 @@ func (p *peer) setRole(role string) {
 func (p *peer) closeWith(code websocket.StatusCode, reason string) {
 	if p.closed.Swap(true) {
 		return
+	}
+	if p.leaseTimer != nil {
+		p.leaseTimer.Stop()
 	}
 	// Closing done (not send) is what stops the writer: a concurrent enqueue
 	// can never send on a closed channel.
@@ -1375,6 +1516,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	joinedAt := time.Now()
 	p := &peer{
 		conn:      conn,
 		doc:       d,
@@ -1387,6 +1529,8 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		ch:        ch,
 		send:      make(chan []byte, 256),
 		done:      make(chan struct{}),
+		joinedAt:  joinedAt,
+		lastSeen:  joinedAt,
 	}
 	if p.id == "" {
 		p.id = fsutil.Token(8)
@@ -1422,7 +1566,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 	s.notifyDoc(p, protocol.Control{Type: "peer_joined", Message: fmt.Sprintf("%s joined (%s)", joinedName, joinedRole)})
 
 	if !p.leaseExp.IsZero() {
-		time.AfterFunc(time.Until(p.leaseExp), func() {
+		p.leaseTimer = time.AfterFunc(time.Until(p.leaseExp), func() {
 			frame, _ := protocol.EncodeJSON(protocol.MsgControl, protocol.Control{Type: protocol.ControlLease, Reason: "lease expired"})
 			p.writeNow(frame)
 			p.closeWith(websocket.StatusPolicyViolation, "lease expired")
@@ -1434,6 +1578,8 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		s.stats.framesIn.Add(1)
+		p.touch()
 		if msgType != websocket.MessageBinary {
 			p.closeWith(websocket.StatusUnsupportedData, "binary frames only")
 			return
@@ -1466,6 +1612,14 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		}
 		switch mt {
 		case protocol.MsgSync:
+			if !p.allowSync(time.Now()) {
+				s.stats.rateLimited.Add(1)
+				frame, _ := protocol.EncodeJSON(protocol.MsgControl, protocol.Control{Type: "error", Message: syncRateLimitMsg})
+				p.enqueue(frame)
+				p.closeWith(websocket.StatusPolicyViolation, syncRateLimitMsg)
+				return
+			}
+			s.stats.syncFramesIn.Add(1)
 			sub, body, err := protocol.DecodeSync(payload)
 			if err != nil {
 				p.closeWith(websocket.StatusProtocolError, "malformed sync frame")
@@ -1473,6 +1627,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 			}
 			switch sub {
 			case protocol.SyncStep1:
+				s.stats.step1Served.Add(1)
 				p.enqueue(protocol.EncodeSync(protocol.SyncStep1, d.stateVector()))
 				update, err := d.encodeSince(body)
 				if err != nil {
@@ -1519,27 +1674,46 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 				frame, _ := protocol.EncodeJSON(protocol.MsgRTT, rtt)
 				p.enqueue(frame)
 			}
-		case protocol.MsgChat, protocol.MsgRun:
-			// Relay chat and run output to every other peer.
-			if mt == protocol.MsgChat {
-				var cm protocol.ChatMessage
-				if protocol.DecodeJSON(payload, &cm) == nil {
-					if cm.ID == "" {
-						cm.ID = fmt.Sprintf("%d", time.Now().UnixNano())
-					}
-					if cm.From == "" {
-						cm.From = p.name
-					}
-					if cm.Kind == "" {
-						cm.Kind = "chat"
-					}
-					if cm.TS == "" {
-						cm.TS = time.Now().UTC().Format(time.RFC3339)
-					}
-					s.recordChat(cm)
-				}
+		case protocol.MsgChat:
+			// Relay chat to every other peer with the sender identity stamped
+			// by the relay: a peer-supplied From or Kind (for example a forged
+			// host "system" message) is never trusted.
+			var cm protocol.ChatMessage
+			if protocol.DecodeJSON(payload, &cm) != nil {
+				continue
 			}
-			d.broadcast(frameFor(mt, payload), p)
+			peerName, _, _, _ := p.profile()
+			if cm.ID == "" {
+				cm.ID = fmt.Sprintf("%d", time.Now().UnixNano())
+			}
+			cm.From = peerName
+			cm.Kind = "chat"
+			cm.Body = truncateRunes(cm.Body, 2000)
+			if cm.TS == "" {
+				cm.TS = time.Now().UTC().Format(time.RFC3339)
+			}
+			s.recordChat(cm)
+			frame, err := protocol.EncodeJSON(protocol.MsgChat, cm)
+			if err != nil {
+				continue
+			}
+			d.broadcast(frame, p)
+		case protocol.MsgRun:
+			// Run output is relayed only in sanitized form: a known stream
+			// name and bounded data, re-encoded by the relay.
+			var ro protocol.RunOutput
+			if protocol.DecodeJSON(payload, &ro) != nil {
+				continue
+			}
+			if ro.Stream != "stdout" && ro.Stream != "stderr" {
+				continue
+			}
+			ro.Data = truncateRunes(ro.Data, 256*1024)
+			frame, err := protocol.EncodeJSON(protocol.MsgRun, ro)
+			if err != nil {
+				continue
+			}
+			d.broadcast(frame, p)
 		case protocol.MsgPong:
 			// no-op
 		default:
@@ -1672,7 +1846,7 @@ func (s *Server) authorize(r *http.Request, docID string) (string, time.Time, st
 	if ok, wait := s.limiter.Allowed(ip, time.Now()); !ok {
 		return "", time.Time{}, "", fmt.Errorf("too many PIN attempts; try again in %s", wait.Round(time.Second))
 	}
-	if pin != currPin {
+	if !pinEqual(pin, currPin) {
 		s.limiter.Fail(ip, time.Now())
 		return "", time.Time{}, "", fmt.Errorf("incorrect PIN")
 	}
@@ -1729,7 +1903,7 @@ func (s *Server) requestAuthorized(r *http.Request) bool {
 				if ok, _ := s.limiter.Allowed(ip, time.Now()); !ok {
 					return false
 				}
-				if pin != currPin {
+				if !pinEqual(pin, currPin) {
 					s.limiter.Fail(ip, time.Now())
 					return false
 				}
@@ -1853,27 +2027,6 @@ func (s *Server) broadcastAll(frame []byte, except *peer) {
 	}
 }
 
-func frameFor(msgType int, payload []byte) []byte {
-	// Payload already has the JSON varstring; rebuild the frame with the type.
-	out := make([]byte, 0, len(payload)+2)
-	var hdr [2]byte
-	n := encodeVarUint(hdr[:], uint64(msgType))
-	out = append(out, hdr[:n]...)
-	out = append(out, payload...)
-	return out
-}
-
-func encodeVarUint(dst []byte, n uint64) int {
-	i := 0
-	for n > 0x7f {
-		dst[i] = byte(n&0x7f) | 0x80
-		n >>= 7
-		i++
-	}
-	dst[i] = byte(n)
-	return i + 1
-}
-
 func header(r *http.Request, name string) string {
 	return strings.TrimSpace(r.Header.Get(name))
 }
@@ -1937,10 +2090,7 @@ func decodeName(s string) string {
 		}
 	}
 	out := strings.TrimSpace(string(raw))
-	if len(out) > 64 {
-		out = out[:64]
-	}
-	return out
+	return truncateRunes(out, 64)
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

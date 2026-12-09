@@ -11,7 +11,11 @@ func cryptoRandRead(b []byte) (int, error) { return rand.Read(b) }
 
 func randomJTI() string {
 	var buf [16]byte
-	_, _ = rand.Read(buf[:])
+	if _, err := rand.Read(buf[:]); err != nil {
+		// A failed crypto/rand means identifiers (and user ids derived from
+		// them) could collide: refuse to continue, like the CLI's fsutil.
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
 	return fmt.Sprintf("%x", buf[:])
 }
 

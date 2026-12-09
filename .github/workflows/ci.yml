@@ -92,6 +92,25 @@ jobs:
       - name: build
         run: go build -trimpath -o dist/codypaste-api ./cmd/server
 
+  race:
+    name: race detector (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: cli/go.sum
+
+      - name: cli race tests
+        working-directory: cli
+        run: go test -race ./... -count=1
+
+      - name: api race tests
+        working-directory: api
+        run: go test -race ./... -count=1
+
   vulncheck:
     name: govulncheck
     runs-on: ubuntu-latest

@@ -39,4 +39,3 @@ func TestPlansMatchCLIGolden(t *testing.T) {
 		}
 	}
 }
-

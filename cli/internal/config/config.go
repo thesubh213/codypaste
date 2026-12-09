@@ -298,7 +298,28 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
+// validProfileName reports whether name is a safe profile identifier:
+// 1-64 characters of [A-Za-z0-9._-], never "." or "..".
+func validProfileName(name string) bool {
+	if name == "" || len(name) > 64 || name == "." || name == ".." {
+		return false
+	}
+	for _, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '.' || r == '-' || r == '_'
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func validate(c *Config) error {
+	// The profile name ends up in file paths (credentials, anonymous-cookie
+	// files), so it must never contain separators or traversal segments.
+	if !validProfileName(c.Profile) {
+		return fmt.Errorf("invalid profile name %q (want 1-64 letters, digits, '.', '-' or '_', not '.' or '..')", c.Profile)
+	}
 	switch c.File.Sync.Conflict {
 	case "ask", "local", "remote", "hold":
 	default:

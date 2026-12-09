@@ -131,7 +131,10 @@ func (c *Client) SetStore(s *credentials.Store) error {
 }
 
 func (c *Client) anonymousPath() string {
-	return fmt.Sprintf("%s/anon-%s.json", c.Store.Dir, c.Profile)
+	// Defense in depth (config validation already rejects separators): the
+	// profile name must never escape the credential directory.
+	name := strings.NewReplacer("/", "-", "\\", "-", ":", "-").Replace(c.Profile)
+	return fmt.Sprintf("%s/anon-%s.json", c.Store.Dir, name)
 }
 
 func (c *Client) loadAnonymous() string {
@@ -689,11 +692,10 @@ func (c *Client) LoginFlow(ctx context.Context, openBrowser func(string) error, 
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		if q.Get("state") != state {
+			// Not our browser returning: a stray local request (scanner,
+			// favicon probe, another app's callback guess) must not abort
+			// the login the user is completing in their browser.
 			http.Error(w, "state mismatch", http.StatusBadRequest)
-			select {
-			case got <- result{err: fmt.Errorf("state mismatch")}:
-			default:
-			}
 			return
 		}
 		if e := q.Get("error"); e != "" {

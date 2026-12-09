@@ -354,7 +354,9 @@ func ProLeaseTemplate(dir string, now time.Time, ttl time.Duration) (PlanLease, 
 
 func randomJTI() string {
 	var buf [16]byte
-	_, _ = rand.Read(buf[:])
+	if _, err := rand.Read(buf[:]); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
 	return fmt.Sprintf("%x", buf[:])
 }
 

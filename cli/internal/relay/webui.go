@@ -177,7 +177,7 @@ func (s *Server) joinPageData(lang string, r *http.Request) joinPageData {
 		hostPort = u.Host
 	}
 	code := shortid.Format(s.cfg.ShortID)
-	pinRequired := s.cfg.Pin != ""
+	pinRequired := s.pin() != ""
 	pinArg := ""
 	if pinRequired {
 		pinArg = " --pin <PIN>"
@@ -232,7 +232,7 @@ func (s *Server) joinPageData(lang string, r *http.Request) joinPageData {
 		fileArg = " --file " + quoteArg(primary.Name)
 	}
 	page := s.pageURL()
-	chatEnabled := s.cfg.Mode == ModeOffline || s.cfg.Pin == ""
+	chatEnabled := s.cfg.Mode == ModeOffline || s.pin() == ""
 	_ = chatEnabled
 	return joinPageData{
 		Lang:           lang,

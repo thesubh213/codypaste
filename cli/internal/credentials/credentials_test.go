@@ -58,6 +58,53 @@ func TestCorruptCredentialsRejected(t *testing.T) {
 	}
 }
 
+// Deleting one profile's credentials must leave every other profile in the
+// shared file intact.
+func TestDeleteOnlyRemovesOwnProfile(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
+	dir := t.TempDir()
+	work := &Store{Dir: dir, Profile: "work"}
+	personal := &Store{Dir: dir, Profile: "personal"}
+	if err := work.Save(&Credentials{Token: "work-tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := personal.Save(&Credentials{Token: "personal-tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := work.Delete(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := work.Load(); err != nil || got != nil {
+		t.Fatalf("work after delete = %+v err=%v", got, err)
+	}
+	got, err := personal.Load()
+	if err != nil || got == nil || got.Token != "personal-tok" {
+		t.Fatalf("personal credentials were wiped by work's Delete: %+v err=%v", got, err)
+	}
+}
+
+// A corrupt credentials file must refuse writes rather than being treated as
+// empty and overwritten (which would destroy the other profiles inside).
+func TestSaveAgainstCorruptFileRefused(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
+	dir := t.TempDir()
+	path := filepath.Join(dir, "credentials.json")
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Store{Dir: dir, Profile: "work"}
+	if err := s.Save(&Credentials{Token: "tok"}); err == nil {
+		t.Fatal("save against a corrupt credentials file was accepted")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{not json" {
+		t.Fatalf("corrupt file was overwritten: %q", raw)
+	}
+}
+
 func TestKeychainDisabledProbe(t *testing.T) {
 	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	if KeychainAvailable() {

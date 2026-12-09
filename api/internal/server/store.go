@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -53,6 +54,10 @@ type Store interface {
 
 	AppendAudit(entry AuditEntry) error
 	AuditSnapshot() []AuditEntry
+
+	// CleanupExpired deletes login states, authorization codes, and sessions
+	// that expired before now. It reports how many rows were removed.
+	CleanupExpired(now time.Time) (int, error)
 }
 
 // MemoryStore is a mutex-guarded in-process store for dev and unit tests.
@@ -141,6 +146,7 @@ func (s *MemoryStore) UserByTokenHash(hash string, now time.Time) (*User, bool) 
 
 // UserByEmail finds an account by email.
 func (s *MemoryStore) UserByEmail(email string) (*User, bool) {
+	email = normalizeEmail(email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id, ok := s.byMail[email]
@@ -161,8 +167,15 @@ func (s *MemoryStore) UserByID(id string) (*User, bool) {
 	return cloneUser(u), true
 }
 
+// normalizeEmail canonicalizes an account email so case or whitespace
+// variants can never mint duplicate accounts.
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 // EnsureUser returns the existing account for email or creates a new one.
 func (s *MemoryStore) EnsureUser(email, name, plan string) (*User, error) {
+	email = normalizeEmail(email)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if id, ok := s.byMail[email]; ok {
@@ -249,11 +262,70 @@ func (s *MemoryStore) UserByStripeCustomer(customerID string) string {
 }
 
 // SaveAuthState registers a pending CLI login state with its loopback redirect and expiry.
+// A consumed state can never be resurrected by re-registering it, and a live
+// state cannot be rebound to a different redirect: the GET that registers a
+// state is unauthenticated, so it must not mutate a flow already in progress.
 func (s *MemoryStore) SaveAuthState(state, redirect string, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Sweep with the caller's clock (expiry minus the 10-minute state TTL is
+	// the registration instant), so injected test clocks stay consistent.
+	s.sweepExpiredLocked(expiresAt.Add(-10 * time.Minute))
+	if cur, ok := s.authStates[state]; ok {
+		if cur.consumed || cur.expiresAt.After(expiresAt.Add(-10*time.Minute)) {
+			if cur.redirect != redirect {
+				return ErrAuthFlowInvalid
+			}
+			if cur.consumed {
+				return ErrAuthFlowInvalid
+			}
+			return nil // idempotent re-registration of the same live flow
+		}
+	}
 	s.authStates[state] = &memAuthState{redirect: redirect, expiresAt: expiresAt}
 	return nil
+}
+
+// CleanupExpired removes every expired login state, code, and session.
+func (s *MemoryStore) CleanupExpired(now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	removed := 0
+	for k, v := range s.authStates {
+		if !v.expiresAt.After(now) {
+			delete(s.authStates, k)
+			removed++
+		}
+	}
+	for k, v := range s.authCodes {
+		if !v.expiresAt.After(now) {
+			delete(s.authCodes, k)
+			removed++
+		}
+	}
+	for k, v := range s.sessions {
+		if !v.expiresAt.After(now) {
+			delete(s.sessions, k)
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// sweepExpiredLocked prunes expired login states and authorization codes so
+// the unauthenticated registration endpoint cannot grow the maps without
+// bound. Caller holds mu.
+func (s *MemoryStore) sweepExpiredLocked(now time.Time) {
+	for k, v := range s.authStates {
+		if !v.expiresAt.After(now) {
+			delete(s.authStates, k)
+		}
+	}
+	for k, v := range s.authCodes {
+		if !v.expiresAt.After(now) {
+			delete(s.authCodes, k)
+		}
+	}
 }
 
 // ConsumeAuthState atomically validates and marks a pending login state consumed.
@@ -272,6 +344,7 @@ func (s *MemoryStore) ConsumeAuthState(state, redirect string, now time.Time) er
 func (s *MemoryStore) SaveAuthCode(codeHash, state, userID, redirect string, expiresAt time.Time) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.sweepExpiredLocked(expiresAt.Add(-2 * time.Minute))
 	s.authCodes[codeHash] = &memAuthCode{
 		state: state, userID: userID, redirect: redirect, expiresAt: expiresAt,
 	}

@@ -226,27 +226,39 @@ func TestLoginFlowLoopback(t *testing.T) {
 	}
 }
 
-func TestLoginFlowRejectsWrongState(t *testing.T) {
+// A callback with the wrong state is not our browser returning: it must be
+// ignored, not abort the login. The genuine callback afterwards completes it.
+func TestLoginFlowIgnoresWrongState(t *testing.T) {
 	c := testClient(t, "https://api.example.test")
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	_, err := c.LoginFlow(ctx, func(loginURL string) error {
+	creds, err := c.LoginFlow(ctx, func(loginURL string) error {
 		u, _ := url.Parse(loginURL)
 		redirect, _ := url.Parse(u.Query().Get("redirect"))
-		rq := redirect.Query()
-		rq.Set("state", "wrong")
-		rq.Set("code", "tok")
-		redirect.RawQuery = rq.Encode()
-		go func() {
-			resp, err := http.Get(redirect.String())
-			if err == nil {
+		state := u.Query().Get("state")
+
+		hit := func(st, code string) {
+			rq := redirect.Query()
+			rq.Set("state", st)
+			rq.Set("code", code)
+			target := *redirect
+			target.RawQuery = rq.Encode()
+			resp, herr := http.Get(target.String())
+			if herr == nil {
 				resp.Body.Close()
 			}
+		}
+		go func() {
+			hit("wrong", "stray-tok")
+			hit(state, "tok")
 		}()
 		return nil
 	}, io.Discard)
-	if exitcode.CodeOf(err) != exitcode.Auth {
-		t.Fatalf("expected an auth error, got %v", err)
+	if err != nil {
+		t.Fatalf("login flow = %v", err)
+	}
+	if creds == nil || creds.Token != "tok" {
+		t.Fatalf("creds = %+v, want the genuine callback token", creds)
 	}
 }
 

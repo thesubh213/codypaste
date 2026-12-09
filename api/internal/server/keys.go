@@ -198,6 +198,11 @@ func (s *LeaseSigner) SignLease(planID, fp string, now time.Time, ttl time.Durat
 		return "", time.Time{}, fmt.Errorf("no signing key")
 	}
 	exp := now.Add(ttl)
+	plan, known := Plans[planID]
+	if !known {
+		planID = "free"
+		plan = Plans["free"]
+	}
 	claims := leaseClaims{
 		V: 1, JTI: randomJTI(), ISS: "codypaste-api", KID: s.curr.kid,
 		Plan: planID, FP: fp,
@@ -205,7 +210,7 @@ func (s *LeaseSigner) SignLease(planID, fp string, now time.Time, ttl time.Durat
 		EXP:     exp.UTC().Format(time.RFC3339),
 		CHECKIN: now.UTC().Format(time.RFC3339),
 		GRACE:   int((7 * 24 * time.Hour).Seconds()),
-		Limits:  Plans[planID].Limits, Features: Plans[planID].Features,
+		Limits:  plan.Limits, Features: plan.Features,
 		Contract: 2,
 	}
 	payload, err := jsonMarshal(claims)

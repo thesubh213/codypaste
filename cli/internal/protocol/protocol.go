@@ -326,6 +326,7 @@ type Peer struct {
 	Role     string `json:"role"`
 	Editing  int    `json:"editingLine,omitempty"`
 	Typing   bool   `json:"typing,omitempty"`
+	JoinedAt string `json:"joinedAt,omitempty"`
 	LastSeen string `json:"lastSeen,omitempty"`
 }
 

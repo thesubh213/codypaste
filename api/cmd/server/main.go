@@ -17,10 +17,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/thesubh213/codypaste/api/internal/server"
@@ -86,11 +89,47 @@ func main() {
 	}
 	log.Printf("codypaste api listening on %s (billing=%v trustProxy=%v turnstile=%v)",
 		addr, cfg.Billing.Available(), trustProxy, cfg.TurnstileSecretKey != "")
-	if err := (&http.Server{
+	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
-	}).ListenAndServe(); err != nil {
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-sigCtx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_ = httpSrv.Shutdown(shutdownCtx)
+	}()
+	// Hourly hygiene: expired login states, codes, and sessions accumulate
+	// fastest at the unauthenticated registration endpoint. Sweep once at
+	// startup, then hourly, until shutdown.
+	go func() {
+		runCleanup := func() {
+			n, err := store.CleanupExpired(time.Now().UTC())
+			if err != nil {
+				log.Printf("cleanup: %v", err)
+			} else if n > 0 {
+				log.Printf("cleanup: removed %d expired rows", n)
+			}
+		}
+		runCleanup()
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-sigCtx.Done():
+				return
+			case <-ticker.C:
+				runCleanup()
+			}
+		}
+	}()
+	if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
 	}
 }

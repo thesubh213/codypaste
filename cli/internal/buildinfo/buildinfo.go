@@ -11,6 +11,13 @@ var (
 	Version = "dev"
 	Commit  = "none"
 	Date    = "unknown"
+	// UpdateSigningKey is the base64 Ed25519 public key that must sign the
+	// release checksums file for `codypaste update` to install anything.
+	// It is injected at release build time; empty means self-update refuses
+	// to install (fail closed). The key is never taken from the release
+	// manifest itself — a manifest-supplied key would let whoever serves
+	// latest.json nominate their own signer.
+	UpdateSigningKey = ""
 )
 
 const (

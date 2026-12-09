@@ -44,6 +44,7 @@ jobs:
       - name: build artifacts
         env:
           PLAN_VERIFY_KEY: ${{ vars.CODYPASTE_PLAN_VERIFY_KEY }}
+          RELEASE_PUBLIC_KEY: ${{ vars.CODYPASTE_UPDATE_PUBLIC_KEY }}
         run: bash ./scripts/release.sh "$TAG"
 
       - name: verify the SBOM parses

@@ -17,6 +17,10 @@ const defaultTurnstileVerifyURL = "https://challenges.cloudflare.com/turnstile/v
 
 // handleHealth answers unauthenticated; it leaks nothing but liveness.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeProblem(w, requestID(r), http.StatusMethodNotAllowed, codeValidation, "GET required")
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write([]byte(`{"ok":true,"service":"codypaste-api"}`))
@@ -54,6 +58,10 @@ func (s *Server) handleAuthCLI(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := s.store.SaveAuthState(state, redirect, s.now().Add(10*time.Minute)); err != nil {
+			if errors.Is(err, ErrAuthFlowInvalid) {
+				writeProblem(w, rid, http.StatusBadRequest, codeValidation, "login state is invalid or already used; start a new login from the CLI")
+				return
+			}
 			writeProblem(w, rid, http.StatusInternalServerError, codeInternal, "cannot start login")
 			return
 		}
@@ -86,6 +94,7 @@ func (s *Server) handleAuthCLI(w http.ResponseWriter, r *http.Request) {
 			writeProblem(w, rid, http.StatusBadRequest, codeValidation, "the redirect must be the CLI's loopback listener")
 			return
 		}
+		email = strings.ToLower(strings.TrimSpace(email))
 		if email == "" || !strings.Contains(email, "@") || len(email) > 254 {
 			writeProblem(w, rid, http.StatusBadRequest, codeValidation, "a valid email is required to approve the CLI")
 			return
@@ -324,9 +333,20 @@ func (s *Server) handleLeases(w http.ResponseWriter, r *http.Request) {
 }
 
 // validFP enforces the fingerprint shape without trusting its content: the
-// CLI computes it locally, the server only binds it into the signature.
+// CLI computes it locally ("fp1:" followed by a SHA-256 hex digest), the
+// server only binds it into the signature.
 func validFP(fp string) bool {
-	return strings.HasPrefix(fp, "fp1:") && len(fp) == len("fp1:")+64
+	const prefix = "fp1:"
+	if !strings.HasPrefix(fp, prefix) || len(fp) != len(prefix)+64 {
+		return false
+	}
+	for _, r := range fp[len(prefix):] {
+		isHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')
+		if !isHex {
+			return false
+		}
+	}
+	return true
 }
 
 // maskEmail hides the local part of an email in audit entries.

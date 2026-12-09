@@ -8,6 +8,28 @@ All notable changes to CodyPaste are documented here. The format follows
 
 ### Added
 
+- `codypaste run --env-file <path>` (repeatable) loads `KEY=VAL` pairs from
+  dotenv-style files for local runs. Blank lines and `#` comments are skipped,
+  an `export ` prefix is allowed, and matching surrounding quotes are
+  stripped. `--env` wins over file values for the same key, and combining
+  `--env-file` with `--sandbox` is a usage error.
+- `codypaste discover --watch` keeps scanning on the `--timeout` cadence and
+  prints only newly appeared or changed sessions until interrupted. JSON
+  batches carry `watch: true` and the total live `count`.
+- Persistent room chat with spill durability: the last 200 chat messages are
+  stored in `chat-<session>.jsonl` beside the spill logs and restored on
+  restart. Without `--spill`, chat remains process-local as before.
+- Per-peer sync rate limiting on the relay (burst 300 frames, then
+  150/second sustained). Floods receive a control error and are disconnected.
+  Authorized `/relay-info` responses now include cumulative `stats` counters
+  (frames in, sync frames in, step-1 replies served, rate-limit rejections,
+  chat messages, chat persist errors); anonymous responses hide them.
+- Presence timestamps: `members` now reports each peer's `joinedAt` and
+  `lastSeen` (the protocol field existed but the relay never populated it).
+- API expired-data cleanup: the hosted API deletes expired login states,
+  authorization codes, and sessions at startup and hourly thereafter, backed
+  by expiry indexes (migration `0002`). A CI race-detector job now runs for
+  both Go modules on Ubuntu.
 - `codypaste inspect <file>`: reports the encoding, byte order, BOM, line
   endings, final newline, size against the cap, language, mode, line count, and
   SHA-256 of the canonical text, and names binary formats. `doctor --fs` uses the
@@ -65,6 +87,42 @@ All notable changes to CodyPaste are documented here. The format follows
   (warm-paper/ink palette, signal-orange brand mark, square panels, serif
   headings, mono labels, dark code blocks, light/dark support) while keeping its
   CSP, PIN gate, i18n, QR, live polling, and zero-third-party-asset behavior.
+
+### Fixed
+
+- Self-update no longer trusts the signing key inside the release manifest.
+  The trusted key now comes from `CODYPASTE_UPDATE_PUBKEY` or a release-build
+  compiled key (`buildinfo.UpdateSigningKey`, injected from
+  `RELEASE_PUBLIC_KEY`); release builds without a configured key keep failing
+  closed. Oversized manifest/checksum/binary downloads are now rejected
+  explicitly instead of being silently truncated.
+- Relay chat spoofing: relayed chat now always carries the relay-verified
+  sender name and `chat` kind, run output is re-encoded in sanitized form,
+  and browser chat can no longer forge `host` or `system` messages.
+- The primary document on multi-document relays is now the first configured
+  document deterministically (previously random map iteration order), and
+  document lists in `/relay-info` follow configuration order.
+- Scopeless relay leases (no `docs`) now cover no documents instead of every
+  document. Room PIN reads no longer race with PIN rotation, and PIN
+  comparisons are constant-time.
+- Consumed API login states can no longer be resurrected or rebound by
+  re-registering them; accounts are keyed by normalized (lowercased) email so
+  case variants cannot mint duplicates; device fingerprints must be
+  `fp1:` + 64 hex characters.
+- `codypaste logout` for one profile no longer deletes the shared credentials
+  file used by other profiles. Corrupt credential/secret files now refuse
+  writes instead of being treated as empty, and a corrupt keychain entry
+  fails loudly instead of silently downgrading tiers.
+- Profile names containing path separators or traversal segments are rejected
+  at config load time. Restoring a snapshot now stops when the pre-restore
+  safety snapshot cannot be saved. Killed `run` commands exit with the generic
+  failure code instead of −1. Pairing now fails loudly when the device token
+  cannot be stored securely. Stray loopback callbacks no longer abort a CLI
+  login in progress.
+- The unauthenticated relay `/healthz` probe no longer leaks the session ID.
+  Name and filename truncation is rune-safe, outbound queue accounting cannot
+  overshoot under concurrency, and the API HTTP server gained read/write/idle
+  timeouts plus graceful shutdown on SIGINT/SIGTERM.
 
 ## [1.0.4] — 2026-11-30
 

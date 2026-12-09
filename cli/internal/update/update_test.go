@@ -36,6 +36,10 @@ func fixture(t *testing.T, tamper func(binary []byte) []byte) (*httptest.Server,
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 
+	// The trusted signing key reaches Apply through the environment (or the
+	// compiled-in buildinfo key in release builds), never via the manifest.
+	t.Setenv(SigningKeyEnv, base64.StdEncoding.EncodeToString(pub))
+
 	mux.HandleFunc("/bin", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(served) })
 	mux.HandleFunc("/checksums.txt", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(checksums) })
 	mux.HandleFunc("/checksums.txt.sig", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(sig) })
@@ -100,10 +104,11 @@ func TestTamperedBinaryRefused(t *testing.T) {
 	}
 }
 
-// A manifest with no signing key must fail closed.
+// With no trusted signing key (neither env nor compiled in), Apply must
+// fail closed — even if the manifest itself nominates a key.
 func TestMissingKeyRefused(t *testing.T) {
 	_, m := fixture(t, nil)
-	m.PublicKey = ""
+	t.Setenv(SigningKeyEnv, "")
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "codypaste")
 	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
@@ -111,6 +116,33 @@ func TestMissingKeyRefused(t *testing.T) {
 	}
 	if _, err := Apply(context.Background(), m, exe); err == nil {
 		t.Fatal("expected a missing key to be refused")
+	}
+}
+
+// The manifest's nominated key must never be trusted: when the trusted key
+// (env / compiled-in) differs from the manifest signer, Apply refuses even
+// though the checksums signature verifies under the manifest key.
+func TestManifestKeyIsNotTrusted(t *testing.T) {
+	_, m := fixture(t, nil)
+	otherPub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(SigningKeyEnv, base64.StdEncoding.EncodeToString(otherPub))
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "codypaste")
+	if err := os.WriteFile(exe, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(context.Background(), m, exe); err == nil {
+		t.Fatal("expected refusal when the trusted key is not the manifest signer")
+	}
+	raw, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "old" {
+		t.Fatalf("original binary was replaced: %q", raw)
 	}
 }
 

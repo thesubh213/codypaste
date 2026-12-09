@@ -42,6 +42,35 @@ func TestCanonicalDomainDefaults(t *testing.T) {
 	}
 }
 
+// Profile names reach file paths, so traversal-shaped names must be refused
+// at load time no matter which layer (flag, env, file) supplied them.
+func TestProfileNameValidation(t *testing.T) {
+	t.Setenv("CODYPASTE_PROFILE", "")
+	absent := filepath.Join(t.TempDir(), "absent.toml")
+	for _, bad := range []string{"../escape", "..\\escape", "a/b", "a:b", ".", "..", "has space", ""} {
+		if bad == "" {
+			continue // empty falls through to the default profile
+		}
+		if _, err := Load(absent, Overrides{Profile: bad}); err == nil {
+			t.Fatalf("profile %q accepted", bad)
+		}
+	}
+	for _, good := range []string{"default", "work", "my-profile_2", "a.b"} {
+		cfg, err := Load(absent, Overrides{Profile: good})
+		if err != nil {
+			t.Fatalf("profile %q rejected: %v", good, err)
+		}
+		if cfg.Profile != good {
+			t.Fatalf("profile = %q, want %q", cfg.Profile, good)
+		}
+	}
+	// A hostile default_profile in the file is refused the same way.
+	path := writeConfig(t, "default_profile = \"../escape\"\n")
+	if _, err := Load(path, Overrides{}); err == nil {
+		t.Fatal("hostile default_profile accepted")
+	}
+}
+
 func TestDefaults(t *testing.T) {
 	cfg, err := Load(filepath.Join(t.TempDir(), "absent.toml"), Overrides{})
 	if err != nil {

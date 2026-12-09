@@ -47,7 +47,8 @@ the code, live peer count, a QR for phones, and copy-ready commands.
   and `--device` bind local files. `--offline` makes no cloud calls at all.
 - **Short join codes and discovery.** Every host prints a 6-character code
   (`ABC-DEF`). `codypaste discover` finds nearby sessions over mDNS/DNS-SD,
-  with a local index fallback for networks that block multicast.
+  with a local index fallback for networks that block multicast, and
+  `discover --watch` streams newly appeared rooms until you stop it.
 - **Browser join page.** A responsive page with the code, live status, QR,
   translations, and a PIN-gated command builder — no app install needed to see
   how to join.
@@ -67,7 +68,11 @@ the code, live peer count, a QR for phones, and copy-ready commands.
   `storageProtected`. Offline Pro features verify Ed25519-signed device leases
   (`codypaste lease status/refresh`) against compiled/configured publisher keys.
 - **Crash recovery.** `--spill` rebuilds the exact CRDT history and file after a
-  host crash up to 1 GB.
+  host crash up to 1 GB. Room chat (last 200 messages) persists beside the
+  spill logs and is restored on restart.
+- **Fair sync.** Each peer's sync frames are rate-limited, so one flooding
+  client cannot burn relay CPU for everyone. Authorized `GET /relay-info`
+  responses include cumulative traffic counters in `stats`.
 - **History and export.** Snapshots, history, diff, restore, import, and an
   export that is never gated.
 - **Local execution.** `codypaste run file.py` streams output into the session;

@@ -144,7 +144,11 @@ func (s *Store) readAll() (map[string]Credentials, error) {
 		}
 		return nil, err
 	}
-	_ = json.Unmarshal(raw, &all)
+	if err := json.Unmarshal(raw, &all); err != nil {
+		// Refuse to treat a corrupt file as empty: the next save would
+		// overwrite every other profile's credentials.
+		return nil, fmt.Errorf("credentials file is corrupt: %w", err)
+	}
 	return all, nil
 }
 
@@ -157,7 +161,12 @@ func (s *Store) removeFileEntry() error {
 		return err
 	}
 	var all map[string]Credentials
-	_ = json.Unmarshal(raw, &all)
+	if err := json.Unmarshal(raw, &all); err != nil {
+		return fmt.Errorf("credentials file is corrupt: %w", err)
+	}
+	if _, ok := all[s.key()]; !ok {
+		return nil
+	}
 	delete(all, s.key())
 	if len(all) == 0 {
 		return securestore.DeleteFile(s.Dir, credentialsFileName)
@@ -170,13 +179,15 @@ func (s *Store) removeFileEntry() error {
 	return err
 }
 
-// Delete removes credentials from both stores.
+// Delete removes this profile's credentials from both stores. Other
+// profiles sharing the file-tier credentials file are left untouched:
+// deleting the whole file would log out every profile on the machine.
 func (s *Store) Delete() error {
 	if !keychainDisabled() {
 		_ = keyring.Delete(service, s.key())
 	}
 	s.lastTier = ""
-	return securestore.DeleteFile(s.Dir, credentialsFileName)
+	return s.removeFileEntry()
 }
 
 // KeychainAvailable probes the OS keychain. It is only called by `doctor` and
@@ -242,18 +253,26 @@ func (s *Store) DeleteSecret(name string) error {
 
 func (s *Store) updateSecrets(mutate func(map[string]string)) error {
 	all := map[string]string{}
-	if raw, _, err := securestore.UnprotectFile(s.Dir, secretsFileName); err == nil {
-		_ = json.Unmarshal(raw, &all)
+	raw, _, err := securestore.UnprotectFile(s.Dir, secretsFileName)
+	if err != nil && !errors.Is(err, securestore.ErrNotFound) {
+		return err
+	}
+	if err == nil {
+		if jerr := json.Unmarshal(raw, &all); jerr != nil {
+			// Refuse to treat a corrupt file as empty: writing would
+			// destroy every other stored secret.
+			return fmt.Errorf("secrets file is corrupt: %w", jerr)
+		}
 	}
 	mutate(all)
 	if len(all) == 0 {
 		return securestore.DeleteFile(s.Dir, secretsFileName)
 	}
-	raw, err := json.MarshalIndent(all, "", "  ")
+	out, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err
 	}
-	tier, err := securestore.ProtectFile(s.Dir, secretsFileName, append(raw, '\n'))
+	tier, err := securestore.ProtectFile(s.Dir, secretsFileName, append(out, '\n'))
 	if err != nil {
 		return err
 	}

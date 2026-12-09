@@ -37,6 +37,11 @@ LDFLAGS="-s -w -X github.com/thesubh213/codypaste/cli/internal/buildinfo.Version
 if [ -n "${PLAN_VERIFY_KEY:-}" ]; then
   LDFLAGS="${LDFLAGS} -X github.com/thesubh213/codypaste/cli/internal/entitlements.DefaultPublisherKey=${PLAN_VERIFY_KEY}"
 fi
+# Compile the release signing public key into the binary: `codypaste update`
+# trusts only this key (or CODYPASTE_UPDATE_PUBKEY), never the manifest's.
+if [ -n "${RELEASE_PUBLIC_KEY:-}" ]; then
+  LDFLAGS="${LDFLAGS} -X github.com/thesubh213/codypaste/cli/internal/buildinfo.UpdateSigningKey=${RELEASE_PUBLIC_KEY}"
+fi
 
 echo "building ${VERSION} (${COMMIT})"
 for target in $TARGETS; do

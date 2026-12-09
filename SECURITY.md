@@ -72,6 +72,14 @@ vulnerability, not a configuration choice:
 - PIN verification on `/join`, `/relay-info`, and request headers enforces a
   per-IP rate limit (5 failures/min, 10-minute lockout). Read routes share a
   rate limiter and a global relay cap.
+- Sync traffic is rate-limited per peer (burst 300 frames, then 150/second).
+  A peer that exceeds the limit receives a control error and is disconnected,
+  which bounds the state-vector and update-application CPU one client can
+  force. Chat relays stamp the verified sender name and `chat` kind server-side,
+  so peers cannot forge host or system messages. Cumulative traffic counters
+  (`stats` on `/relay-info`) are shown only to authorized callers. With spill
+  durability enabled, the bounded chat history persists in plaintext beside the
+  spill logs and reloads on restart.
 - Discovery only probes private, loopback, or `.local` hosts and rejects cloud
   metadata addresses. The browser join page ships a strict CSP with no external
   assets, keeps any entered PIN in JS memory / `X-Codypaste-Pin` or a POSTed
@@ -126,6 +134,11 @@ The in-repo Go API server (`api/`) enforces:
   mapping, and `invoice.payment_failed` past-due grace tracking.
 - IP and post-auth per-account rate limiters returning `Retry-After` on HTTP 429,
   honoring `X-Forwarded-For` / `X-Real-IP` only when `TRUST_PROXY=true`.
+- Expired login states, authorization codes, and sessions are deleted at
+  startup and hourly thereafter (`CleanupExpired`, backed by expiry indexes).
+  Cleanup never removes live rows. A consumed login state can never be
+  re-registered or rebound to a different redirect, and device fingerprints
+  must be well-formed `fp1:` SHA-256 hex digests before a lease is issued.
 
 ## Residual risks
 

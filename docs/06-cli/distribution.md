@@ -171,11 +171,10 @@ Self-update is a security-sensitive feature; it must be verifiable and refusable
   (`https://github.com/thesubh213/codypaste/releases/latest/download/latest.json`,
   HTTPS, 5 s timeout). `CODYPASTE_UPDATE_BASE` points at a mirror.
 - Downloads to a temp file **next to the current executable** (same filesystem, so rename is atomic).
-- Verifies the **Ed25519 signature over `checksums.txt`** and the binary's SHA-256.
-- Refuses to replace a binary whose signature does not verify. **Fails closed.**
-- Replaces via atomic rename; keeps the previous binary as `codypaste.old` for one version.
+- Verifies the **Ed25519 signature over `checksums.txt`** and the binary's SHA-256. The signing key is trusted only from `CODYPASTE_UPDATE_PUBKEY` or the key compiled into the binary at release time (`buildinfo.UpdateSigningKey`, injected from `RELEASE_PUBLIC_KEY`); a `publicKey` field inside `latest.json` itself is never trusted, because that would let whoever serves the manifest nominate their own signer.
+- Refuses to replace a binary whose signature does not verify. **Fails closed** — including when no trusted key is configured at all.
+- Replaces via atomic rename; keeps the previous binary as `<exe>.old` for one version (on Windows the running executable is renamed aside first, then the new binary is renamed into place).
 - `--check` reports available versions without installing; `CODYPASTE_NO_UPDATE=1` disables the check entirely.
-- On Windows, replacing a running `.exe` fails — it writes `codypaste.new.exe` and completes the swap on next start.
 - **No silent background updates.** Update checks are opt-out and never occur during an active sync session.
 
 ---

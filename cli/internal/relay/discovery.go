@@ -31,7 +31,7 @@ func (s *Server) startDiscovery() {
 		Mode:        string(s.cfg.Mode),
 		File:        name,
 		Language:    lang,
-		PinRequired: s.cfg.Pin != "",
+		PinRequired: s.pin() != "",
 		Version:     buildinfo.Version,
 		TLS:         s.cfg.TLS,
 		Source:      discovery.SourceMDNS,
@@ -49,7 +49,7 @@ func (s *Server) startDiscovery() {
 			Mode:        string(s.cfg.Mode),
 			File:        name,
 			Language:    lang,
-			PinRequired: s.cfg.Pin != "",
+			PinRequired: s.pin() != "",
 			TLS:         s.cfg.TLS,
 			ExpiresAt:   s.ExpiresAt().UTC().Format(time.RFC3339),
 		}

@@ -151,7 +151,9 @@ func newClientID() uint32 {
 
 func newClientIDString() string {
 	var b [4]byte
-	_, _ = rand.Read(b[:])
+	if _, err := rand.Read(b[:]); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
 	return fmt.Sprintf("%08x", binary.BigEndian.Uint32(b[:]))
 }
 

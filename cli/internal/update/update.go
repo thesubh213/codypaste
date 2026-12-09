@@ -36,7 +36,9 @@ type Manifest struct {
 	Platforms      map[string]Target `json:"platforms"`
 	ChecksumsURL   string            `json:"checksumsUrl"`
 	SignatureURL   string            `json:"signatureUrl"`
-	PublicKey      string            `json:"publicKey"`
+	// PublicKey is retained for wire compatibility but never trusted: the
+	// signing key comes from CODYPASTE_UPDATE_PUBKEY or the release build.
+	PublicKey string `json:"publicKey"`
 }
 
 // Target is one platform artifact.
@@ -123,12 +125,17 @@ func Apply(ctx context.Context, m *Manifest, exePath string) (string, error) {
 	if m == nil {
 		return "", fmt.Errorf("no release manifest")
 	}
-	key := os.Getenv(SigningKeyEnv)
+	// Trust anchor: the environment override (tests/self-hosted mirrors) or
+	// the key compiled into the binary at release time. The manifest's own
+	// publicKey field is deliberately ignored: trusting it would let
+	// whoever serves latest.json nominate their own signing key and have
+	// the client verify the attacker's signature with the attacker's key.
+	key := strings.TrimSpace(os.Getenv(SigningKeyEnv))
 	if key == "" {
-		key = m.PublicKey
+		key = strings.TrimSpace(buildinfo.UpdateSigningKey)
 	}
 	if key == "" {
-		return "", exitcode.Refusedf("release manifest carries no signing key; refusing to update")
+		return "", exitcode.Refusedf("no trusted release signing key is compiled into this binary; refusing to update")
 	}
 	pub, err := base64.StdEncoding.DecodeString(key)
 	if err != nil || len(pub) != ed25519.PublicKeySize {
@@ -224,7 +231,14 @@ func fetch(ctx context.Context, client *http.Client, url string, limit int64) ([
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d for %s", resp.StatusCode, url)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, limit))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, fmt.Errorf("response from %s exceeds the %d-byte limit", url, limit)
+	}
+	return raw, nil
 }
 
 func checksumsMention(checksums []byte, sha, name string) bool {

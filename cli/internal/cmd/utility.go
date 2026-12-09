@@ -102,16 +102,23 @@ func deviceAdd(g *Globals) *cobra.Command {
 			}
 			fp, _ := identity.FingerprintOf(res.HostPublic)
 			cfg.UpsertDevice(name, config.Device{Host: host, PinnedKey: fp})
+			// Store the secrets before persisting the device entry: a pairing
+			// whose token cannot be stored must fail loudly here, not leave a
+			// saved device that can never authenticate.
+			if cs, cerr := g.Credentials(); cerr == nil && res.Token != "" {
+				if err := cs.SetSecret("device:"+name, res.Token); err != nil {
+					return exitcode.Refusedf("paired, but the device token could not be stored securely: %v; pair again", err)
+				}
+				// The host's device registry is per-process, so keep the room
+				// PIN too: `connect --device` mints a fresh token with it.
+				if err := cs.SetSecret("devicepin:"+name, p); err != nil {
+					return exitcode.Refusedf("paired, but the room PIN could not be stored securely: %v; pair again", err)
+				}
+			}
 			if save {
 				if err := cfg.Save(); err != nil {
 					return exitcode.Refusedf("cannot save the device: %v", err)
 				}
-			}
-			if cs, cerr := g.Credentials(); cerr == nil && res.Token != "" {
-				_ = cs.SetSecret("device:"+name, res.Token)
-				// The host's device registry is per-process, so keep the room
-				// PIN too: `connect --device` mints a fresh token with it.
-				_ = cs.SetSecret("devicepin:"+name, p)
 			}
 			out := g.Output()
 			out.Result("device_added", map[string]any{
@@ -124,7 +131,7 @@ func deviceAdd(g *Globals) *cobra.Command {
 				if fp != "" {
 					out.Human("  pinned key %s", out.Dim(fp))
 				}
-				out.Human("  connect with: %s", out.Dim("codypaste connect --device "+name+" --pin "+p+" --file <path>"))
+				out.Human("  connect with: %s", out.Dim("codypaste connect --device "+name+" --pin <room-pin> --file <path>"))
 			}
 			return nil
 		},
@@ -188,11 +195,13 @@ http://192.168.1.42:7331#7FQ2K9XW. Tokens are single-use and expire in 10 minute
 			}
 			fp, _ := identity.FingerprintOf(res.HostPublic)
 			cfg.UpsertDevice(deviceName, config.Device{Host: base, PinnedKey: fp})
+			if cs, cerr := g.Credentials(); cerr == nil && res.DeviceToken != "" {
+				if err := cs.SetSecret("device:"+deviceName, res.DeviceToken); err != nil {
+					return exitcode.Refusedf("paired, but the device token could not be stored securely: %v; pair again", err)
+				}
+			}
 			if err := cfg.Save(); err != nil {
 				return exitcode.Refusedf("cannot save the device: %v", err)
-			}
-			if cs, cerr := g.Credentials(); cerr == nil && res.DeviceToken != "" {
-				_ = cs.SetSecret("device:"+deviceName, res.DeviceToken)
 			}
 			out := g.Output()
 			out.Result("device_paired", map[string]any{
@@ -324,7 +333,11 @@ func deviceRename(g *Globals) *cobra.Command {
 			if cs, cerr := g.Credentials(); cerr == nil {
 				for _, prefix := range []string{"device:", "devicepin:"} {
 					if v, _ := cs.GetSecret(prefix + args[0]); v != "" {
-						_ = cs.SetSecret(prefix+args[1], v)
+						// Copy first, delete second: losing the only copy of
+						// the token mid-rename would force a re-pair.
+						if err := cs.SetSecret(prefix+args[1], v); err != nil {
+							return exitcode.Refusedf("device renamed in config, but its stored credentials could not be moved: %v; re-pair the device", err)
+						}
 						_ = cs.DeleteSecret(prefix + args[0])
 					}
 				}
@@ -796,7 +809,9 @@ func newAuthCmd(g *Globals) *cobra.Command {
 				fields["plan"] = actor.Plan
 				creds.UserID, creds.Email, creds.Plan = actor.UserID, actor.Email, actor.Plan
 				if cs, err := g.Credentials(); err == nil {
-					_ = cs.Save(creds)
+					if serr := cs.Save(creds); serr != nil {
+						fmt.Fprintf(os.Stderr, "warning: signed in, but profile details could not be stored: %v\n", serr)
+					}
 				}
 			}
 			// Best-effort lease fetch right after login: verify against pinned

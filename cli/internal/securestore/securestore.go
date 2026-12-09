@@ -44,6 +44,11 @@ const (
 // ErrNotFound reports that no tier holds the named entry.
 var ErrNotFound = errors.New("securestore: entry not found")
 
+// errCorruptEntry marks a keychain entry that exists but cannot be decoded.
+// Load fails loudly on it instead of silently downgrading to a lower tier,
+// where a stale secret might be waiting.
+var errCorruptEntry = errors.New("securestore: entry is corrupt")
+
 // Protected reports whether a tier keeps its contents secret at rest.
 func Protected(t Tier) bool { return t == TierKeychain || t == TierDPAPI }
 
@@ -79,6 +84,8 @@ func Load(dir, name string) ([]byte, Tier, error) {
 	if !KeychainDisabled() {
 		if raw, err := keyringGet(dir, name); err == nil {
 			return raw, TierKeychain, nil
+		} else if errors.Is(err, errCorruptEntry) {
+			return nil, "", err
 		}
 		if !KeychainDisabled() && dpapiAvailable() {
 			data, err := dpapiLoad(dir, name)
@@ -195,7 +202,7 @@ func keyringGet(dir, name string) ([]byte, error) {
 	}
 	raw, err := base64.StdEncoding.DecodeString(v)
 	if err != nil {
-		return nil, fmt.Errorf("keychain entry %q is corrupt: %w", name, err)
+		return nil, fmt.Errorf("keychain entry %q is corrupt: %w: %v", name, errCorruptEntry, err)
 	}
 	return raw, nil
 }

@@ -153,7 +153,7 @@ func (s *PostgresStore) UserByTokenHash(hash string, now time.Time) (*User, bool
 func (s *PostgresStore) UserByEmail(email string) (*User, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	return s.queryUser(ctx, "email = $1", email)
+	return s.queryUser(ctx, "email = $1", normalizeEmail(email))
 }
 
 func (s *PostgresStore) UserByID(id string) (*User, bool) {
@@ -165,6 +165,7 @@ func (s *PostgresStore) UserByID(id string) (*User, bool) {
 func (s *PostgresStore) EnsureUser(email, name, plan string) (*User, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	email = normalizeEmail(email)
 	if u, ok := s.queryUser(ctx, "email = $1", email); ok {
 		return u, nil
 	}
@@ -268,12 +269,35 @@ func (s *PostgresStore) UserByStripeCustomer(customerID string) string {
 func (s *PostgresStore) SaveAuthState(state, redirect string, expiresAt time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err := s.pool.Exec(ctx, `
+	// Opportunistic sweep: registration is unauthenticated, so expired rows
+	// must not accumulate without bound. The cutoff derives from the caller's
+	// expiry (registration instant = expiry minus the 10-minute state TTL).
+	cutoff := expiresAt.Add(-10 * time.Minute).UTC()
+	_, _ = s.pool.Exec(ctx, `DELETE FROM auth_states WHERE expires_at <= $1`, cutoff)
+	_, _ = s.pool.Exec(ctx, `DELETE FROM auth_codes WHERE expires_at <= $1`, expiresAt.Add(-2*time.Minute).UTC())
+	// Insert-only: a consumed state can never be resurrected and a live state
+	// cannot be rebound to a different redirect by an unauthenticated GET.
+	tag, err := s.pool.Exec(ctx, `
 		INSERT INTO auth_states (state, redirect, expires_at, consumed)
 		VALUES ($1, $2, $3, false)
-		ON CONFLICT (state) DO UPDATE SET redirect = EXCLUDED.redirect, expires_at = EXCLUDED.expires_at, consumed = false`,
+		ON CONFLICT (state) DO NOTHING`,
 		state, redirect, expiresAt.UTC())
-	return err
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 {
+		return nil
+	}
+	var existingRedirect string
+	var consumed bool
+	var existingExpiry time.Time
+	if err := s.pool.QueryRow(ctx, `SELECT redirect, consumed, expires_at FROM auth_states WHERE state = $1`, state).Scan(&existingRedirect, &consumed, &existingExpiry); err != nil {
+		return err
+	}
+	if consumed || existingRedirect != redirect || !existingExpiry.After(cutoff) {
+		return ErrAuthFlowInvalid
+	}
+	return nil // idempotent re-registration of the same live flow
 }
 
 func (s *PostgresStore) ConsumeAuthState(state, redirect string, now time.Time) error {
@@ -395,6 +419,22 @@ func (s *PostgresStore) AppendAudit(entry AuditEntry) error {
 	return nil
 }
 
+// CleanupExpired deletes expired login states, authorization codes, and
+// sessions in one pass per table.
+func (s *PostgresStore) CleanupExpired(now time.Time) (int, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	total := 0
+	for _, table := range []string{"auth_states", "auth_codes", "sessions"} {
+		tag, err := s.pool.Exec(ctx, `DELETE FROM `+table+` WHERE expires_at <= $1`, now.UTC())
+		if err != nil {
+			return total, fmt.Errorf("%s: %w", table, err)
+		}
+		total += int(tag.RowsAffected())
+	}
+	return total, nil
+}
+
 func (s *PostgresStore) AuditSnapshot() []AuditEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -402,4 +442,3 @@ func (s *PostgresStore) AuditSnapshot() []AuditEntry {
 	copy(out, s.recentAudit)
 	return out
 }
-

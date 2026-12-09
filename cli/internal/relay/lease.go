@@ -58,7 +58,19 @@ type LeaseVerifier struct {
 func NewLeaseVerifier(keys map[string]string) (*LeaseVerifier, error) {
 	out := map[string]ed25519.PublicKey{}
 	for kid, b64 := range keys {
-		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
+		s := strings.TrimSpace(b64)
+		var raw []byte
+		var err error
+		for _, enc := range []*base64.Encoding{
+			base64.StdEncoding, base64.RawStdEncoding,
+			base64.URLEncoding, base64.RawURLEncoding,
+		} {
+			raw, err = enc.DecodeString(s)
+			if err == nil && len(raw) == ed25519.PublicKeySize {
+				break
+			}
+			raw = nil
+		}
 		if err != nil || len(raw) != ed25519.PublicKeySize {
 			return nil, fmt.Errorf("lease key %q is not a valid Ed25519 public key", kid)
 		}
@@ -145,7 +157,13 @@ func (v *LeaseVerifier) Verify(token, docID string, now time.Time) (*LeaseClaims
 	if exp.Sub(iat) > 8*time.Hour+time.Minute {
 		return nil, fmt.Errorf("lease TTL exceeds the 8h maximum")
 	}
-	if docID != "" && len(claims.Docs) > 0 {
+	if docID != "" {
+		// Fail closed: a lease that names no documents covers none. Treating
+		// an empty scope as a wildcard would let a scopeless lease reach
+		// every document on the relay.
+		if len(claims.Docs) == 0 {
+			return nil, fmt.Errorf("lease covers no documents")
+		}
 		found := false
 		for _, d := range claims.Docs {
 			if d == docID {
@@ -169,6 +187,11 @@ func (v *LeaseVerifier) Verify(token, docID string, now time.Time) (*LeaseClaims
 func HashPIN(pin string) string {
 	sum := sha256.Sum256([]byte(pin))
 	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// pinEqual compares two room PINs without a timing side channel.
+func pinEqual(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // PINMatches compares a cleartext PIN with a lease claim.
@@ -208,7 +231,11 @@ func (l *pinLimiter) Allowed(ip string, now time.Time) (bool, time.Duration) {
 			kept = append(kept, t)
 		}
 	}
-	l.failures[ip] = kept
+	if len(kept) == 0 {
+		delete(l.failures, ip)
+	} else {
+		l.failures[ip] = kept
+	}
 	return len(kept) < 5, 0
 }
 
@@ -216,6 +243,27 @@ func (l *pinLimiter) Allowed(ip string, now time.Time) (bool, time.Duration) {
 func (l *pinLimiter) Fail(ip string, now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.failures) > 1024 {
+		// Bound memory: drop IPs with no failure inside the window and no
+		// live lockout. Caller holds mu via Fail; the lock check reads the
+		// map directly to avoid re-locking.
+		cutoff := now.Add(-time.Minute)
+		for k, ts := range l.failures {
+			if until, locked := l.locked[k]; locked && now.Before(until) {
+				continue
+			}
+			recent := false
+			for _, t := range ts {
+				if t.After(cutoff) {
+					recent = true
+					break
+				}
+			}
+			if !recent {
+				delete(l.failures, k)
+			}
+		}
+	}
 	l.failures[ip] = append(l.failures[ip], now)
 	cutoff := now.Add(-time.Minute)
 	count := 0

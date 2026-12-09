@@ -293,6 +293,10 @@ Ctrl+C                           # on the host: stop the whole session
 `status --watch` needs a real TTY. In pipes, CI, `--json`, `--quiet`, or
 `NO_COLOR`, use `status --json` or a one-shot `status` instead.
 
+`members --json` reports each peer's `joinedAt` and `lastSeen` timestamps
+alongside role, typing state, and editing line, so scripts can tell a stale
+presence entry from a live one.
+
 ### 3.6 Host IP checklist
 
 - Both machines must be on the **same subnet/VLAN**. Guest Wi-Fi, hotel Wi-Fi,
@@ -343,6 +347,10 @@ Useful flags:
 
 - `--timeout 5s` listens longer on slow networks.
 - `--no-mdns` uses only the local index.
+- `--watch` keeps scanning on the `--timeout` cadence and prints each newly
+  appeared session as it shows up, until you stop it with Ctrl+C. In `--json`
+  mode each batch carries `watch: true`, the newly found `services`, and the
+  total live `count`.
 - `--json` returns `{services:[…], count}` for scripts.
 - `join` accepts the code with or without the dash (`AW480M` or `AW4-80M`).
 
@@ -477,6 +485,10 @@ codypaste serve .\lesson.py --offline --spill .\.codypaste-spill
   rebuilt and torn tails are truncated.
 - Limit: **1 GB**. Keep the directory private — it contains file contents and
   edit history in plaintext.
+- Room chat rides along: with spill enabled, the last 200 chat messages are
+  kept in `chat-<session>.jsonl` in the same directory and restored on the
+  next start, so a restarted host does not erase the conversation. Without
+  `--spill`, chat stays in memory only and clears on restart.
 - Restart the host on the same address/port. Peers reconnect and merge
   incrementally instead of duplicating content.
 - Because TLS is on by default, the restarted process generates a fresh self-signed
@@ -525,6 +537,7 @@ codypaste run .\lesson.py
 codypaste run .\app.js -- --port 3000
 codypaste run .\main.go --timeout 30s
 codypaste run .\lesson.py --env MODE=test --env DEBUG=1
+codypaste run .\lesson.py --env-file .\.env.local
 codypaste run .\lesson.py --stdin
 codypaste run .\lesson.py --no-share
 codypaste run --session <id> .\script.py
@@ -539,6 +552,12 @@ codypaste run --session <id> .\script.py
 - `--sandbox` sends the run to the server (`/v1/runs`); free plans get WASM,
   Pro gets containers, and a 402 becomes exit 9. It needs the API.
 - A timeout kills the process; environment variables are local-only.
+- `--env-file` (repeatable) reads `KEY=VAL` lines from a dotenv-style file:
+  blank lines and `#` comments are skipped, an `export ` prefix is allowed,
+  and matching surrounding quotes are stripped. A `#` inside a value stays
+  part of the value. When the same key appears in a file and in `--env`, the
+  `--env` flag wins. `--env-file` with `--sandbox` is refused because
+  sandboxed runs execute on the platform, not your machine.
 
 ---
 
@@ -595,6 +614,11 @@ codypaste run .\main.go --sandbox
   watermark (`ClockGuard`). When a valid lease nears expiry (< 1 hour) or passes
   check-in while signed in, `Manager.Current` best-effort refreshes it
   automatically.
+- **Expired-data cleanup:** the API deletes expired login states, exchange
+  codes, and sessions once at startup and then every hour (backed by expiry
+  indexes from migration `0002`). Live rows are never touched, so the sweep
+  cannot log anyone out early. Operators see `cleanup: removed N expired
+  rows` in the server log when a pass removes anything.
 - **Trusted lease verification keys:** Official releases embed `PLAN_VERIFY_KEY`
   at build time. For local/self-hosted builds, set `CODYPASTE_PLAN_VERIFY_KEYS`
   (`{"<kid>":"<base64-ed25519-pub>"}`) so `lease refresh` verifies server leases;
@@ -845,7 +869,16 @@ feed when it exists. Do not disable OS security to run the CLI.
   also enforce ephemeral X25519 + directional AES-256-GCM sealing; HTTP data
   routes rely on pinned TLS + auth.
 - Spill logs contain full file contents and CRDT history in plaintext. Keep the
-  spill directory on an encrypted disk and restrict permissions.
+  spill directory on an encrypted disk and restrict permissions. With spill
+  enabled, room chat persists in the same directory (`chat-<session>.jsonl`,
+  last 200 messages) and is restored on restart; treat it with the same care.
+- Each peer's sync traffic is rate-limited (burst 300 frames, then 150/second
+  sustained). A peer that floods past the limit gets a control error and is
+  disconnected, so one misbehaving client cannot burn relay CPU answering
+  state-vector requests for everyone. Authorized `/relay-info` responses carry
+  cumulative `stats` counters (frames in, step-1 replies served, rate-limit
+  rejections, chat messages); anonymous responses hide them with the other
+  content-derived metadata.
 - Secrets live in OS keychain or Windows DPAPI when available; otherwise
   `secrets-fallback.json` (`0600`, plaintext base64) is used and flagged via
   `storageProtected: false`. They are never printed by `--json` or passed as
@@ -886,6 +919,7 @@ codypaste serve .\lesson.py --offline
 
 # Find nearby rooms and join one by its 6-character code
 codypaste discover
+codypaste discover --watch
 codypaste join AW4-80M --pin 4821 --file .\lesson.py --take-remote
 
 # Host with a fixed PIN, crash-safe history (TLS + sealed sync are on by default)
@@ -936,6 +970,7 @@ codypaste export .\backup.json --format json
 
 # Run code locally and share the output
 codypaste run .\lesson.py -- --name Ada
+codypaste run .\lesson.py --env-file .\.env.local
 codypaste run --session <id> --timeout 30s .\script.py
 
 # Configuration

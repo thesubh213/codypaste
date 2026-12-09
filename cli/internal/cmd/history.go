@@ -440,10 +440,15 @@ func newRestoreCmd(g *Globals) *cobra.Command {
 					return exitcode.NotFoundf("session %s is not running and has no bound file; start it with `codypaste connect` first", sid)
 				}
 			}
-			// Pre-restore safety snapshot, mirroring the API's behavior.
+			// Pre-restore safety snapshot, mirroring the API's behavior. If
+			// the current text differs and the snapshot cannot be saved, the
+			// restore must not proceed: overwriting without a way back is
+			// exactly the accident the snapshot exists to prevent.
 			if cur, _, cerr := readSessionText(g, sid); cerr == nil && cur != text {
 				snapshotID := fsutil.Token(10)
-				_, _ = st.SaveSnapshot(snapshotID, sid, "pre-restore", "automatic safety snapshot", cur)
+				if _, serr := st.SaveSnapshot(snapshotID, sid, "pre-restore", "automatic safety snapshot", cur); serr != nil {
+					return exitcode.Refusedf("cannot save the pre-restore safety snapshot: %v; restore aborted", serr)
+				}
 			}
 			if live {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -1087,6 +1092,7 @@ func newRunCmd(g *Globals) *cobra.Command {
 	var language string
 	var timeout time.Duration
 	var env []string
+	var envFiles []string
 	var sessionID string
 	cmd := &cobra.Command{
 		Use:   "run [file] [-- <args>]",
@@ -1104,6 +1110,9 @@ func newRunCmd(g *Globals) *cobra.Command {
 			} else if dash == 0 {
 				path = ""
 				extra = args[0:]
+			}
+			if sandbox && len(envFiles) > 0 {
+				return exitcode.Usagef("--env-file applies to local runs only; --sandbox executes on the platform")
 			}
 			if sandbox {
 				if path == "" {
@@ -1124,6 +1133,16 @@ func newRunCmd(g *Globals) *cobra.Command {
 					return exitcode.Usagef("--env expects KEY=VAL, got %q", kv)
 				}
 			}
+			mergedEnv := env
+			if len(envFiles) > 0 {
+				fileEnv, ferr := loadEnvFiles(envFiles)
+				if ferr != nil {
+					return ferr
+				}
+				// File values first, --env last: explicit flags win on
+				// duplicate keys (os/exec keeps the last value).
+				mergedEnv = append(fileEnv, env...)
+			}
 			lang, err := normalizeLanguage(firstNonEmpty(language, detectLanguage(path)))
 			if err != nil {
 				return err
@@ -1141,7 +1160,7 @@ func newRunCmd(g *Globals) *cobra.Command {
 			}
 			cmdArgs := append(interpArgs, extra...)
 			proc := exec.CommandContext(ctx, interp, cmdArgs...)
-			proc.Env = append(os.Environ(), env...)
+			proc.Env = append(os.Environ(), mergedEnv...)
 			if forwardStdin {
 				proc.Stdin = os.Stdin
 			}
@@ -1166,10 +1185,28 @@ func newRunCmd(g *Globals) *cobra.Command {
 			if ctx.Err() == context.DeadlineExceeded {
 				return exitcode.New(exitcode.Generic, "command timed out after %s", timeout)
 			}
-			_ = waitErr
 			code := 0
 			if proc.ProcessState != nil {
 				code = proc.ProcessState.ExitCode()
+			}
+			if code < 0 {
+				// Killed by a signal or context cancellation: ExitCode()
+				// reports -1, which is not a process exit code scripts can
+				// branch on, so surface the generic failure code instead.
+				if cc != nil {
+					streamMu.Lock()
+					seq++
+					finalSeq := seq
+					cctx, ccancel := context.WithTimeout(context.Background(), 5*time.Second)
+					negCode := -1
+					_ = cc.RunOutput(cctx, protocol.RunOutput{Seq: finalSeq, Done: true, Code: &negCode})
+					ccancel()
+					streamMu.Unlock()
+				}
+				return exitcode.New(exitcode.Generic, "command was killed before it could exit")
+			}
+			if waitErr != nil && code == 0 {
+				return exitcode.New(exitcode.Generic, "command failed: %v", waitErr)
 			}
 			if cc != nil {
 				streamMu.Lock()
@@ -1192,7 +1229,8 @@ func newRunCmd(g *Globals) *cobra.Command {
 	cmd.Flags().BoolVar(&noShare, "no-share", false, "do not stream output into the session")
 	cmd.Flags().StringVar(&language, "language", "", "override interpreter selection")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "kill after duration")
-	cmd.Flags().StringArrayVar(&env, "env", nil, "KEY=VAL (repeatable; local mode only)")
+	cmd.Flags().StringArrayVar(&env, "env", nil, "KEY=VAL (repeatable; local mode only; overrides --env-file)")
+	cmd.Flags().StringArrayVar(&envFiles, "env-file", nil, "read KEY=VAL pairs from a file (repeatable; local mode only)")
 	cmd.Flags().StringVar(&sessionID, "session", "", "session to stream into")
 	return cmd
 }
@@ -1397,6 +1435,75 @@ func samePath(a, b string) bool {
 }
 
 // interpreterFor maps a language to a local interpreter invocation.
+// loadEnvFiles reads KEY=VAL pairs from each file in order and returns them
+// as environment entries for exec.
+func loadEnvFiles(paths []string) ([]string, error) {
+	var out []string
+	for _, p := range paths {
+		pairs, err := parseEnvFile(p)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pairs...)
+	}
+	return out, nil
+}
+
+// parseEnvFile parses one dotenv-style file: blank lines and #-comments are
+// skipped, an optional "export " prefix is allowed, and a value wrapped in
+// matching single or double quotes is unquoted. Inline comments are part of
+// the value, so secrets containing '#' survive intact.
+func parseEnvFile(path string) ([]string, error) {
+	path = expandPath(path)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, exitcode.NotFoundf("--env-file %s does not exist", path)
+		}
+		return nil, exitcode.Refusedf("cannot read --env-file %s: %v", path, err)
+	}
+	var out []string
+	for i, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		line = strings.TrimSpace(strings.TrimPrefix(line, "export "))
+		eq := strings.Index(line, "=")
+		if eq <= 0 {
+			return nil, exitcode.Usagef("%s:%d: expected KEY=VAL, got %q", path, i+1, line)
+		}
+		key := strings.TrimSpace(line[:eq])
+		if !validEnvKey(key) {
+			return nil, exitcode.Usagef("%s:%d: invalid variable name %q", path, i+1, key)
+		}
+		value := strings.TrimSpace(line[eq+1:])
+		if len(value) >= 2 {
+			if q := value[0]; (q == '"' || q == '\'') && value[len(value)-1] == q {
+				value = value[1 : len(value)-1]
+			}
+		}
+		out = append(out, key+"="+value)
+	}
+	return out, nil
+}
+
+func validEnvKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i, r := range key {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_'
+		if i > 0 {
+			ok = ok || (r >= '0' && r <= '9')
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func interpreterFor(lang, path string) (string, []string, error) {
 	switch lang {
 	case "go":

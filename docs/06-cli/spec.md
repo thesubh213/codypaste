@@ -322,9 +322,12 @@ codypaste run [file] [flags] [-- <args>]
   --language <lang>    Override interpreter selection
   --timeout <dur>      Kill after duration
   --env KEY=VAL        Repeatable; local mode only
+  --env-file <path>    Repeatable; KEY=VAL lines (comments, optional
+                       `export ` prefix, quoted values unquoted);
+                       local mode only, `--env` wins on duplicates
 ```
 
-Default is **local execution** with your interpreter: free, no account, no quota. `--sandbox` is the isolated path and is plan-gated.
+Default is **local execution** with your interpreter: free, no account, no quota. `--sandbox` is the isolated path and is plan-gated. `--env-file` combined with `--sandbox` is a usage error (exit 2): sandboxed runs execute on the platform, so local files cannot apply.
 
 ### 5.10 `snapshot` / `diff` / `restore` / `history`
 
@@ -350,7 +353,7 @@ Binds many files in one process. **Premium**: it multiplies session load and is 
 ```
 codypaste chat [message]             # send, or open a chat prompt
 codypaste invite --role editor [--email addr] [--expires 24h]
-codypaste members [--json]
+codypaste members [--json]                          # peers carry joinedAt/lastSeen
 codypaste role <peer> <viewer|commenter|editor>     # owner only
 codypaste leave
 codypaste kick <peer>                               # host/owner only
@@ -365,9 +368,13 @@ relay's `/relay-info`, and the browser page. Codes are normalized on input, so
 `AW480M`, `aw4-80m`, and `AW4-80M` are the same room.
 
 ```bash
-codypaste discover [--timeout 5s] [--no-mdns] [--json]
+codypaste discover [--timeout 5s] [--no-mdns] [--json] [--watch]
 codypaste join AW4-80M --pin 4821 --file lesson.py --take-remote
 ```
+
+`--watch` rescans on the `--timeout` cadence until interrupted and prints only
+sessions that are new or changed since the previous round. JSON batches add
+`watch: true` and report the total live `count`.
 
 `discover` merges two sources:
 
@@ -660,6 +667,8 @@ codypaste status --json | jq .entitlements
 | Concurrent `serve` | 1 (Free) / 4 (Pro) / 8 (Team) |
 | Peers per serve | 25 default, 50 max |
 | Pending remote buffer | 4 MB |
+| Sync frames per peer | Burst 300, then 150/s sustained; floods are disconnected |
+| Chat history | Last 200 messages; persisted beside spill logs only with `--spill` |
 | Lease TTL | 4 h (Free) / 8 h (Pro, Team) |
 | Offline spill | 1 GB, opt-in |
 | Reconnect | Infinite with backoff |

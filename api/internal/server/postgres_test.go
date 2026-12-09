@@ -91,4 +91,3 @@ func TestPostgresStoreIntegration(t *testing.T) {
 func fmtEmail(now time.Time) string {
 	return "pg-" + randomJTI() + "-" + now.Format("150405") + "@example.test"
 }
-

@@ -105,14 +105,14 @@ skip-verify flag.
 | `create [file]` | Create a session and print the link | cloud |
 | `join <url\|code\|id>` | Join a cloud session, a LAN relay URL, or a short code | display-only without `--file` |
 | `serve [file]` | Host on the LAN / offline | private binds only by default |
-| `discover` | List nearby sessions (mDNS + local index) | `--json`, `--no-mdns`, `--timeout` |
+| `discover` | List nearby sessions (mDNS + local index) | `--json`, `--no-mdns`, `--timeout`, `--watch` |
 | `lang list\|set\|show` | UI language and translations | terminal + browser catalog |
 | `relay` | Run a relay with no file binding | same engine as `serve` |
 | `device add\|pair\|list\|remove\|rename\|ping` | Pairing and device management | PIN or one-time token, key pinning |
 | `status [--watch]` | Sessions, peers, sync state, entitlements | `--json` |
 | `ls` | Local sessions + cloud workspaces | |
 | `open <url\|id>` | Open in the browser | |
-| `run [file] [-- args]` | Execute locally, stream output into the session | local is free; `--sandbox` is server-gated |
+| `run [file] [-- args]` | Execute locally, stream output into the session | local is free; `--sandbox` is server-gated; `--env-file` for dotenv-style files |
 | `snapshot`, `history`, `diff`, `restore` | History controls | `diff`/`restore` are Pro |
 | `export <path>` | Export your own data | **never gated**, zip or JSON |
 | `import <path>` | Import an export | Pro |
@@ -166,6 +166,9 @@ so `AW480M`, `aw4-80m`, and `AW4-80M` all address the same room.
   discovery working where multicast is blocked.
 - `codypaste join <CODE>` verifies `/relay-info` for the index entry, then falls
   back to a fresh mDNS browse, then reports a precise error.
+- `codypaste discover --watch` rescans on the `--timeout` cadence and prints
+  only newly appeared or changed sessions until interrupted. JSON batches
+  carry `watch: true` plus the total live `count`.
 - `codypaste serve --no-discover` keeps a session off both sources; the URL still
   works.
 - `--name "Physics 101"` sets the room/participant name used by the banner,
@@ -271,7 +274,9 @@ the `y-protocols` sync handshake interoperate with the JS reference.
 - The relay binds private interfaces only by default. `0.0.0.0`, a public IP,
   or `public` requires `--i-know-this-is-public` and prints a warning.
 - PIN attempts are limited to 5 per minute, then a 10-minute lockout per
-  address. One-time pairing tokens are single-use and expire in 10 minutes.
+  address. Sync frames are rate-limited per peer (burst 300, then 150/second);
+  floods are disconnected. Authorized `/relay-info` carries cumulative `stats`
+  counters. One-time pairing tokens are single-use and expire in 10 minutes.
   Device keys are pinned; a changed key forces a re-pair (exit 10). `host revoke`
   drops paired WebSocket peers in host memory (clears on restart).
 - Online LAN mode verifies server-signed Ed25519 leases when
@@ -395,8 +400,12 @@ Coverage highlights:
   there is deliberately no skip-verify switch).
 - **Auto-update needs a signed release feed.** `latest.json` and checksums are
   published with every GitHub release, so `update --check` works; installing
-  refuses until an Ed25519 public key and signature are published. A tampered
-  artifact is always refused.
+  refuses until a trusted Ed25519 key is configured (`CODYPASTE_UPDATE_PUBKEY`
+  or a release-compiled key) and signs the checksums. The key inside
+  `latest.json` itself is never trusted. A tampered artifact is always refused.
+- **Chat persistence follows spill.** The last 200 room messages persist beside
+  the spill logs (`chat-<session>.jsonl`) and survive host restarts only when
+  `--spill` is enabled; otherwise chat is in memory for the process lifetime.
 - **No code signing certificates.** Windows SmartScreen and macOS Gatekeeper
   warnings are expected for unsigned binaries; checksums and GitHub build
   provenance are the trust mechanism today. On macOS, clear the download flag

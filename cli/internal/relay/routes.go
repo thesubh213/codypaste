@@ -1,16 +1,20 @@
 package relay
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
@@ -54,7 +58,7 @@ func (s *Server) pinOK(w http.ResponseWriter, r *http.Request, pin string) bool 
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many PIN attempts; try again in %s", wait.Round(time.Second)))
 		return false
 	}
-	if pin != s.cfg.Pin {
+	if !pinEqual(pin, s.pin()) {
 		s.limiter.Fail(ip, time.Now())
 		writeError(w, http.StatusUnauthorized, "incorrect PIN")
 		return false
@@ -154,8 +158,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
-			"enabled":     s.cfg.Mode == ModeOffline || s.cfg.Pin == "",
-			"pinRequired": s.cfg.Pin != "",
+			"enabled":     s.cfg.Mode == ModeOffline || s.pin() == "",
+			"pinRequired": s.pin() != "",
 		})
 		return
 	case http.MethodPost:
@@ -187,16 +191,15 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := strings.TrimSpace(body.Name)
-	if name == "" {
+	if name == "" || strings.EqualFold(name, "host") {
+		// The host is the only sender that may speak as "host" (system
+		// messages); browser posters get a neutral name instead.
 		name = "browser"
 	}
-	if len(name) > 64 {
-		name = name[:64]
-	}
-	kind := body.Kind
-	if kind == "" {
-		kind = "chat"
-	}
+	name = truncateRunes(name, 64)
+	// Browser chat is always ordinary chat: a caller-supplied kind such as
+	// "system" would forge host announcements.
+	kind := "chat"
 	s.Chat(protocol.ChatMessage{
 		ID:   fmt.Sprintf("%d", time.Now().UnixNano()),
 		From: name,
@@ -247,10 +250,7 @@ func sanitizeFilename(name string) string {
 	if out == "" {
 		return "codypaste.txt"
 	}
-	if len(out) > 120 {
-		out = out[:120]
-	}
-	return out
+	return truncateRunes(out, 120)
 }
 
 func firstNonEmptyStr(vals ...string) string {
@@ -271,7 +271,8 @@ func writeText(w http.ResponseWriter, code int, contentType, body string) {
 }
 
 // chatRing is a bounded in-memory history of chat messages so the browser page
-// can poll for what it missed. It is process-local and never persisted.
+// can poll for what it missed. When spill durability is configured the ring
+// is backed by chatHistoryFile on disk; otherwise it is process-local only.
 type chatRing struct {
 	mu   sync.Mutex
 	msgs []protocol.ChatMessage
@@ -313,11 +314,105 @@ func (c *chatRing) since(id string, limit int) []protocol.ChatMessage {
 	return out
 }
 
-// recordChat keeps a message for the browser join page.
+// recordChat keeps a message for the browser join page and, when spill
+// durability is configured, appends it to the on-disk chat history. The
+// in-memory ring stays authoritative while the process runs; a persistence
+// failure is counted in Stats rather than failing the message delivery.
 func (s *Server) recordChat(msg protocol.ChatMessage) {
+	s.stats.chatMessages.Add(1)
 	if s.chatLog != nil {
 		s.chatLog.add(msg)
 	}
+	if s.chatHist != nil {
+		if err := s.chatHist.append(msg); err != nil {
+			s.stats.chatPersistErrors.Add(1)
+		}
+	}
+}
+
+// chatHistoryFile is the durable form of the chat ring: one JSON message per
+// line in the spill directory. The file is capped by rewriting only the most
+// recent lines once it grows past chatHistRotateAt.
+type chatHistoryFile struct {
+	mu    sync.Mutex
+	path  string
+	lines int
+}
+
+const (
+	chatHistRotateAt = 400
+	chatHistKeep     = 200
+)
+
+func openChatHistory(dir, key string) (*chatHistoryFile, []protocol.ChatMessage, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	h := &chatHistoryFile{path: filepath.Join(dir, "chat-"+key+".jsonl")}
+	f, err := os.Open(h.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return h, nil, nil
+		}
+		return nil, nil, err
+	}
+	defer f.Close()
+	var msgs []protocol.ChatMessage
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		h.lines++
+		var m protocol.ChatMessage
+		if json.Unmarshal([]byte(line), &m) == nil {
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) > chatRingSize {
+		msgs = msgs[len(msgs)-chatRingSize:]
+	}
+	return h, msgs, nil
+}
+
+func (h *chatHistoryFile) append(msg protocol.ChatMessage) error {
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	f, err := os.OpenFile(h.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(append(raw, '\n')); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	h.lines++
+	if h.lines > chatHistRotateAt {
+		return h.rotateLocked()
+	}
+	return nil
+}
+
+func (h *chatHistoryFile) rotateLocked() error {
+	raw, err := os.ReadFile(h.path)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) > chatHistKeep {
+		lines = lines[len(lines)-chatHistKeep:]
+	}
+	h.lines = len(lines)
+	return fsutil.WriteFileAtomic(h.path, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
 }
 
 // handleChatMessages returns recent chat for the browser join page.
