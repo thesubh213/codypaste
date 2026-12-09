@@ -274,6 +274,7 @@ Keep your editor. The binary handles the rest.`,
 		newLeaveCmd(g),
 		newKickCmd(g),
 		newAuthCmd(g),
+		newLeaseCmd(g),
 		newConfigCmd(g),
 		newDoctorCmd(g),
 		newUpdateCmd(g),
@@ -613,14 +614,11 @@ func firstNonEmpty(vals ...string) string {
 	return ""
 }
 
-// planEntitlements returns the cached plan without contacting the network.
-// Local caps and clamps are advisory; the server remains the authority.
+// planEntitlements resolves the plan without touching the network: the signed
+// device lease or free. Local caps and clamps are advisory; the server remains
+// the authority.
 func planEntitlements(g *Globals) entitlements.Entitlements {
-	e, err := g.Entitlements().LoadCached()
-	if err != nil || e == nil {
-		return entitlements.Free()
-	}
-	return *e
+	return g.Entitlements().Local()
 }
 
 // checkServeLimit enforces the concurrent-serve cap for host commands.

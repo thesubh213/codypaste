@@ -2,7 +2,10 @@ package entitlements
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -53,7 +56,7 @@ func TestLeaseAndPeerClamps(t *testing.T) {
 	}
 }
 
-func TestCacheRoundTripAndStaleness(t *testing.T) {
+func TestCacheRoundTripIsDisplayOnly(t *testing.T) {
 	dir := t.TempDir()
 	m := NewManager(dir, time.Minute)
 	pro := Free()
@@ -71,6 +74,7 @@ func TestCacheRoundTripAndStaleness(t *testing.T) {
 		t.Fatalf("cache mode = %o", info.Mode().Perm())
 	}
 
+	// The cache loads for display, flagged as a cache source.
 	m2 := NewManager(dir, time.Minute)
 	got, err := m2.LoadCached()
 	if err != nil {
@@ -80,27 +84,18 @@ func TestCacheRoundTripAndStaleness(t *testing.T) {
 		t.Fatalf("cache = %+v", got)
 	}
 
-	// Rewrite the cache with a 25h-old timestamp: it must go stale.
-	got.FetchedAt = time.Now().Add(-25 * time.Hour)
-	raw, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
+	// A hand-edited cache can never unlock a gated feature: Require consults
+	// only authoritative sources (live server or signed lease).
+	m2.cached = nil
+	if err := m2.Require(context.Background(), "diff"); exitcode.CodeOf(err) != exitcode.Premium {
+		t.Fatalf("a cache-only plan must not unlock Pro: got %d", exitcode.CodeOf(err))
 	}
-	if err := os.WriteFile(filepath.Join(dir, "entitlements.json"), raw, 0o600); err != nil {
-		t.Fatal(err)
+	if err := m2.Require(context.Background(), "watch"); exitcode.CodeOf(err) != exitcode.Premium {
+		t.Fatalf("a cache-only plan must not unlock watch: got %d", exitcode.CodeOf(err))
 	}
-	m3 := NewManager(dir, time.Minute)
-	stale, err := m3.LoadCached()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !stale.Stale {
-		t.Fatal("a 25h-old cache must be stale")
-	}
-	// Gated actions fail closed when the cache is stale.
-	m3.cached = stale
-	if err := m3.Require(context.Background(), "diff"); exitcode.CodeOf(err) != exitcode.Premium {
-		t.Fatalf("expected exit 9 on a stale cache, got %d", exitcode.CodeOf(err))
+	// The same is true with a fresh fetcher absent: Current falls to lease-or-free.
+	if got := m2.Current(context.Background()); got.Plan != "free" || got.Source != "default" {
+		t.Fatalf("current without authority = %+v", got)
 	}
 }
 
@@ -137,5 +132,54 @@ func TestPublicShapeMatchesSpec(t *testing.T) {
 	}
 	if limits["bind_files"] != 1 {
 		t.Fatalf("free bind_files = %v", limits["bind_files"])
+	}
+}
+
+// A valid stored lease is the offline-authoritative path: it unlocks gated
+// features through the manager without any network fetch.
+func TestManagerGrantsViaLease(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kid := "k1"
+	t.Setenv(PlanVerifyKeysEnv, fmt.Sprintf(`{%q:%q}`, kid, base64.StdEncoding.EncodeToString(pub)))
+	dir := t.TempDir()
+	m := NewManager(dir, time.Minute)
+	l, err := ProLeaseTemplate(dir, time.Now(), 8*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := SignPlanLease(priv, kid, l)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveLease(token); err != nil {
+		t.Fatal(err)
+	}
+	// No fetcher at all: pure offline.
+	if e, lerr := m.LoadLease(); lerr != nil || e.Plan != "pro" || !e.Feature("restore") {
+		t.Fatalf("lease plan = %+v err=%v", e, lerr)
+	}
+	if err := m.Require(context.Background(), "import"); err != nil {
+		t.Fatalf("lease must unlock import offline: %v", err)
+	}
+	if got := m.Local(); got.Plan != "pro" || got.Source != "lease" {
+		t.Fatalf("local plan = %+v", got)
+	}
+	// An expired lease falls back to free.
+	expired, err := ProLeaseTemplate(dir, time.Now().Add(-9*time.Hour), 8*time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expToken, err := SignPlanLease(priv, kid, expired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SaveLease(expToken); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Require(context.Background(), "import"); exitcode.CodeOf(err) != exitcode.Premium {
+		t.Fatalf("an expired lease must fail closed: got %d (%v)", exitcode.CodeOf(err), err)
 	}
 }

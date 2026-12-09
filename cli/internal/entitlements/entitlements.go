@@ -5,6 +5,7 @@ package entitlements
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,9 +106,10 @@ var neverGated = map[string]bool{
 	"delete":        true,
 }
 
-// Require returns a premium error when f is not enabled. The staleness check
-// runs first: a cached plan older than 24h fails closed even when it claimed
-// the feature, because the server is the authority and the cache is expired.
+// Require returns a premium error when f is not enabled. Only authoritative
+// sources may grant a feature: a live server response or a valid signed
+// lease. The display cache on disk can never unlock anything, so a hand-edited
+// entitlements.json is worth exactly nothing.
 func (e Entitlements) Require(f string) error {
 	if neverGated[f] {
 		return nil
@@ -115,10 +117,19 @@ func (e Entitlements) Require(f string) error {
 	if e.Stale {
 		return exitcode.Premiumf("%s needs a current entitlement check, but the cached plan is older than 24h; connect and retry", FeatureLabel(f))
 	}
-	if e.Feature(f) {
+	if e.Feature(f) && authoritative(e.Source) {
 		return nil
 	}
 	return exitcode.Premiumf("%s is a Pro feature", FeatureLabel(f))
+}
+
+// authoritative reports whether a plan source may grant gated features.
+func authoritative(source string) bool {
+	switch source {
+	case "server", "lease":
+		return true
+	}
+	return false
 }
 
 // SnapshotCheck verifies that another snapshot fits the plan.
@@ -182,12 +193,17 @@ func (e Entitlements) Public() map[string]any {
 	return out
 }
 
-// Manager loads, caches, and refreshes entitlements.
+// Manager resolves entitlements from authoritative sources only: a live
+// server fetch, then the signed device lease, then Free. The on-disk cache is
+// a display mirror; decisions never read it.
 type Manager struct {
 	Path string
+	Dir  string
 	TTL  time.Duration
 	// Fetcher is supplied by the cloud client. It may be nil offline.
 	Fetcher func(context.Context) (*Entitlements, error)
+	// now is a test hook; nil means time.Now.
+	now func() time.Time
 
 	cached *Entitlements
 }
@@ -197,7 +213,7 @@ func NewManager(dir string, ttl time.Duration) *Manager {
 	if ttl <= 0 {
 		ttl = 5 * time.Minute
 	}
-	return &Manager{Path: filepath.Join(dir, "entitlements.json"), TTL: ttl}
+	return &Manager{Path: filepath.Join(dir, "entitlements.json"), Dir: dir, TTL: ttl}
 }
 
 // LoadCached reads the cache, marking entries older than 24 h stale.
@@ -249,10 +265,44 @@ func (m *Manager) Save(e *Entitlements) error {
 	return nil
 }
 
-// Current returns the server value when fresh enough, else the cache. A failed
-// fetch is not fatal for non-gated work.
+// nowFn returns the manager's time source.
+func (m *Manager) nowFn() time.Time {
+	if m.now != nil {
+		return m.now()
+	}
+	return time.Now()
+}
+
+// LoadLease verifies the stored device lease and renders it as a plan
+// snapshot. It is the offline-authoritative path; a missing, expired, or
+// untrusted lease is an error the caller falls back from.
+func (m *Manager) LoadLease() (*Entitlements, error) {
+	verifier, err := VerifierFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	if verifier == nil {
+		return nil, errors.New("no plan verification keys are configured; no lease can be trusted")
+	}
+	now := m.nowFn()
+	l, err := LoadPlanLease(m.Dir, verifier, now)
+	if err != nil {
+		return nil, err
+	}
+	e := l.Entitlements()
+	return &e, nil
+}
+
+// SaveLease stores a fresh lease token from the hosted API.
+func (m *Manager) SaveLease(token string) error {
+	return SavePlanLease(m.Dir, token)
+}
+
+// Current returns the freshest authoritative plan: a live server fetch within
+// the TTL, then the signed lease, then Free. The display cache is never a
+// decision input. A failed fetch is not fatal for non-gated work.
 func (m *Manager) Current(ctx context.Context) Entitlements {
-	if m.cached != nil && time.Since(m.cached.FetchedAt) < m.TTL && !m.cached.Stale {
+	if m.cached != nil && m.cached.Source == "server" && time.Since(m.cached.FetchedAt) < m.TTL {
 		return *m.cached
 	}
 	if m.Fetcher != nil && ctx != nil {
@@ -261,7 +311,17 @@ func (m *Manager) Current(ctx context.Context) Entitlements {
 			return *e
 		}
 	}
-	if e, err := m.LoadCached(); err == nil {
+	if e, err := m.LoadLease(); err == nil {
+		return *e
+	}
+	return Free()
+}
+
+// Local resolves the plan without touching the network: the signed lease or
+// free. It backs the local caps (serve limits, clamps) that must never stall
+// on connectivity.
+func (m *Manager) Local() Entitlements {
+	if e, err := m.LoadLease(); err == nil {
 		return *e
 	}
 	return Free()

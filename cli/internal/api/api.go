@@ -25,6 +25,7 @@ import (
 	"github.com/thesubh213/codypaste/cli/internal/entitlements"
 	"github.com/thesubh213/codypaste/cli/internal/exitcode"
 	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/machineid"
 )
 
 // Client is an authenticated API client.
@@ -209,6 +210,35 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// LeaseResponse is the POST /v1/leases payload: a short-lived Ed25519-signed
+// plan lease the CLI verifies offline until it expires.
+type LeaseResponse struct {
+	Lease     string `json:"lease"`
+	Plan      string `json:"plan"`
+	ExpiresAt string `json:"expiresAt,omitempty"`
+}
+
+// RefreshLease requests a fresh plan lease bound to this device's fingerprint.
+// The lease is verified against pinned publisher keys by the entitlements
+// package; the server never needs to be reachable again until it expires.
+func (c *Client) RefreshLease(ctx context.Context) (*LeaseResponse, error) {
+	if !c.LoggedIn() {
+		return nil, exitcode.Refusedf("sign in first: codypaste auth login")
+	}
+	fp, err := machineid.Fingerprint()
+	if err != nil {
+		fp = machineid.FingerprintOrHostname()
+	}
+	var out LeaseResponse
+	if err := c.do(ctx, http.MethodPost, "/v1/leases", map[string]string{"fp": fp}, &out); err != nil {
+		return nil, err
+	}
+	if out.Lease == "" {
+		return nil, fmt.Errorf("the API returned an empty lease")
+	}
+	return &out, nil
 }
 
 // Pad mirrors the normative pad payload.
@@ -721,6 +751,11 @@ func (c *Client) LoginFlow(ctx context.Context, openBrowser func(string) error, 
 		if c.Store != nil {
 			if err := c.Store.Save(creds); err != nil {
 				return nil, exitcode.Refusedf("could not store credentials: %v", err)
+			}
+			if !c.Store.FallbackProtected() {
+				if out != nil {
+					fmt.Fprintf(out, "warning: credentials are stored in an unencrypted file; install a keyring (or Windows DPAPI) for protected storage\n")
+				}
 			}
 		}
 		c.Creds = creds
