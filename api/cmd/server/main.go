@@ -1,18 +1,22 @@
 // Command server runs the CodyPaste hosted API. Configuration comes from the
 // environment only; secrets never live in the repo.
 //
-// Required for full operation:
+// Environment variables:
 //
-//	STRIPES_WEBHOOK_SECRET  webhook signature secret (billing security)
-//	STRIPE_SECRET_KEY       restricted Stripe key (checkout/portal)
-//	STRIPE_PRICE_PRO_*      Stripe price ids for Pro/Team
-//	LEASE_SIGNING_KEY       base64 Ed25519 private key (else generated, dev only)
+//	LISTEN_ADDR             listen host:port (default 127.0.0.1:8080)
 //	DATABASE_URL            Postgres DSN (else in-memory, dev only)
+//	LEASE_SIGNING_KEY       base64 Ed25519 private key (else ephemeral, dev only)
+//	LEASE_SIGNING_NEXT_KEY  optional staged rotation key published in /v1/keys
+//	STRIPE_SECRET_KEY       restricted Stripe key (checkout/portal/subscription lookup)
+//	STRIPE_WEBHOOK_SECRET   Stripe webhook signature secret
+//	STRIPE_PRICE_PRO_MONTHLY / STRIPE_PRICE_PRO_YEARLY
+//	STRIPE_PRICE_TEAM_MONTHLY / STRIPE_PRICE_TEAM_YEARLY
+//	TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY  optional Cloudflare Turnstile
+//	TRUST_PROXY             1|true to trust X-Forwarded-For / X-Real-IP
 package main
 
 import (
-	"crypto/ed25519"
-	"encoding/base64"
+	"context"
 	"log"
 	"net/http"
 	"os"
@@ -23,27 +27,65 @@ import (
 )
 
 func main() {
-	addr := os.Getenv("LISTEN_ADDR")
+	addr := strings.TrimSpace(os.Getenv("LISTEN_ADDR"))
 	if addr == "" {
 		addr = "127.0.0.1:8080"
 	}
-	cfg := server.Config{
-		Store:         server.NewMemoryStore(),
-		Billing:       server.NewStripeBilling(os.Getenv("STRIPE_SECRET_KEY"), os.Getenv("STRIPE_PRICE_PRO_MONTHLY"), os.Getenv("STRIPE_PRICE_TEAM_MONTHLY")),
-		WebhookSecret: os.Getenv("STRIPE_WEBHOOK_SECRET"),
-		LeaseTTL:      8 * time.Hour,
-	}
-	if raw := strings.TrimSpace(os.Getenv("LEASE_SIGNING_KEY")); raw != "" {
-		key, err := base64.StdEncoding.DecodeString(raw)
-		if err != nil || len(key) != ed25519.PrivateKeySize {
-			log.Fatalf("LEASE_SIGNING_KEY is not a valid base64 Ed25519 private key")
+
+	var store server.Store
+	if dsn := strings.TrimSpace(os.Getenv("DATABASE_URL")); dsn != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		pg, err := server.NewPostgresStore(ctx, dsn)
+		cancel()
+		if err != nil {
+			log.Fatalf("postgres: %v", err)
 		}
+		defer pg.Close()
+		store = pg
+		log.Printf("persistence: PostgreSQL connected and migrations applied")
+	} else {
+		log.Printf("WARNING: DATABASE_URL is unset; using in-memory store (dev only — state will be lost on restart)")
+		store = server.NewMemoryStore()
+	}
+
+	var signer *server.LeaseSigner
+	if raw := strings.TrimSpace(os.Getenv("LEASE_SIGNING_KEY")); raw != "" {
+		var err error
+		signer, err = server.LoadSigningKeys(raw, os.Getenv("LEASE_SIGNING_NEXT_KEY"))
+		if err != nil {
+			log.Fatalf("signing key: %v", err)
+		}
+	} else {
+		if strings.TrimSpace(os.Getenv("LEASE_SIGNING_NEXT_KEY")) != "" {
+			log.Fatalf("LEASE_SIGNING_NEXT_KEY cannot be set without LEASE_SIGNING_KEY")
+		}
+		log.Printf("WARNING: LEASE_SIGNING_KEY is unset; generating ephemeral signing key (dev only — leases will fail verification after restart)")
+	}
+
+	billing := &server.StripeBilling{
+		SecretKey:        strings.TrimSpace(os.Getenv("STRIPE_SECRET_KEY")),
+		PriceProMonthly:  strings.TrimSpace(os.Getenv("STRIPE_PRICE_PRO_MONTHLY")),
+		PriceProYearly:   strings.TrimSpace(os.Getenv("STRIPE_PRICE_PRO_YEARLY")),
+		PriceTeamMonthly: strings.TrimSpace(os.Getenv("STRIPE_PRICE_TEAM_MONTHLY")),
+		PriceTeamYearly:  strings.TrimSpace(os.Getenv("STRIPE_PRICE_TEAM_YEARLY")),
+	}
+	trustProxy := parseBoolEnv(os.Getenv("TRUST_PROXY"))
+
+	cfg := server.Config{
+		Store:              store,
+		Billing:            billing,
+		Signer:             signer,
+		WebhookSecret:      strings.TrimSpace(os.Getenv("STRIPE_WEBHOOK_SECRET")),
+		TrustProxy:         trustProxy,
+		TurnstileSiteKey:   strings.TrimSpace(os.Getenv("TURNSTILE_SITE_KEY")),
+		TurnstileSecretKey: strings.TrimSpace(os.Getenv("TURNSTILE_SECRET_KEY")),
 	}
 	srv, err := server.New(cfg)
 	if err != nil {
 		log.Fatalf("server: %v", err)
 	}
-	log.Printf("codypaste api listening on %s (billing %v)", addr, cfg.Billing.Available())
+	log.Printf("codypaste api listening on %s (billing=%v trustProxy=%v turnstile=%v)",
+		addr, cfg.Billing.Available(), trustProxy, cfg.TurnstileSecretKey != "")
 	if err := (&http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),
@@ -51,4 +93,12 @@ func main() {
 	}).ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func parseBoolEnv(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }

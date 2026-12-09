@@ -6,15 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-// verifyLeaseAgainstKey checks a two-part lease token (payload.signature)
-// against one base64url Ed25519 public key, mirroring the CLI's verifier.
 func verifyLeaseAgainstKey(token, pub64, fp string) bool {
 	parts := strings.SplitN(token, ".", 2)
 	if len(parts) != 2 {
@@ -52,20 +49,15 @@ func hexEncode(b []byte) string {
 	return string(out)
 }
 
-// hashMAC is the hmac.Hash alias for readability in the test helpers.
 type hashMAC = interface {
 	Write([]byte) (int, error)
 	Sum([]byte) []byte
 }
 
-// stripeMAC builds the HMAC used by Stripe's signature scheme.
 func stripeMAC(key []byte) hashMAC {
 	return hmac.New(sha256.New, key)
 }
 
-// Stripe's documented scheme: HMAC-SHA256("t.payload") with the webhook
-// secret; VerifyStripeWebhook must accept a fresh signature and refuse a
-// forged or stale one.
 func TestStripeSignatureVerification(t *testing.T) {
 	payload := []byte(`{"id":"evt_x"}`)
 	secret := "whsec_abc"
@@ -90,12 +82,15 @@ func TestStripeSignatureVerification(t *testing.T) {
 	if VerifyStripeWebhook(payload, stale, secret, now) {
 		t.Fatal("a stale signature must not verify (replay guard)")
 	}
+	futureMac := hmac.New(sha256.New, []byte(secret))
+	futureTS := now.Add(6 * time.Minute).Unix()
+	futureMac.Write([]byte(fmt.Sprintf("%d.", futureTS)))
+	futureMac.Write(payload)
+	future := fmt.Sprintf("t=%d,v1=%s", futureTS, hexEncode(futureMac.Sum(nil)))
+	if VerifyStripeWebhook(payload, future, secret, now) {
+		t.Fatal("a future-dated signature must not verify")
+	}
 	if VerifyStripeWebhook(payload, "", secret, now) {
 		t.Fatal("an empty header must not verify")
 	}
 }
-
-// errReader is an io.Reader that fails, for the webhook read-error path.
-type errReader struct{}
-
-func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }

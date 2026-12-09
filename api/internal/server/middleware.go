@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -48,7 +50,6 @@ func writeProblem(w http.ResponseWriter, rid string, status int, code, detail st
 	})
 }
 
-// requestIDKey is the context key for the per-request id.
 type ridKey string
 
 const requestIDKey ridKey = "rid"
@@ -65,8 +66,8 @@ func withRequestID(next http.Handler) http.Handler {
 	})
 }
 
-// rateLimiter is the per-key token bucket used for per-IP and per-account
-// limits on sensitive endpoints.
+// rateLimiter is a bounded per-key token bucket used for per-IP, per-account,
+// and webhook rate limits.
 type rateLimiter struct {
 	mu      sync.Mutex
 	buckets map[string]*bucket
@@ -83,9 +84,19 @@ func newRateLimiter(perMinute float64, burst float64) *rateLimiter {
 	return &rateLimiter{buckets: map[string]*bucket{}, rate: perMinute / 60.0, burst: burst}
 }
 
-func (l *rateLimiter) allow(key string, now time.Time) bool {
+// allow checks and consumes one token. When denied it returns the Retry-After
+// duration in whole seconds (>= 1).
+func (l *rateLimiter) allow(key string, now time.Time) (bool, int) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if len(l.buckets) > 1024 {
+		staleCutoff := now.Add(-15 * time.Minute)
+		for k, v := range l.buckets {
+			if v.last.Before(staleCutoff) {
+				delete(l.buckets, k)
+			}
+		}
+	}
 	b, ok := l.buckets[key]
 	if !ok {
 		b = &bucket{tokens: l.burst, last: now}
@@ -97,18 +108,29 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 	}
 	b.last = now
 	if b.tokens < 1 {
-		return false
+		waitSec := 1
+		if l.rate > 0 {
+			if s := int(math.Ceil((1.0 - b.tokens) / l.rate)); s > waitSec {
+				waitSec = s
+			}
+		}
+		return false, waitSec
 	}
 	b.tokens--
-	return true
+	return true, 0
 }
 
-// rateLimitMiddleware rejects over-limit callers with 429 problem+json.
-func (s *Server) rateLimitMiddleware(getKey func(*http.Request) string) func(http.Handler) http.Handler {
+// rateLimitWith rejects over-limit callers with 429 problem+json and Retry-After.
+func (s *Server) rateLimitWith(limiter *rateLimiter, getKey func(*http.Request) string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			now := time.Now()
-			if !s.limiter.allow(getKey(r), now) {
+			if limiter == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			now := s.now()
+			if ok, waitSec := limiter.allow(getKey(r), now); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(waitSec))
 				writeProblem(w, requestID(r), http.StatusTooManyRequests, codeRateLimited,
 					"too many requests; slow down and retry")
 				return
@@ -126,7 +148,6 @@ func requestID(r *http.Request) string {
 func randomHexID() string {
 	var buf [8]byte
 	if _, err := cryptoRandRead(buf[:]); err != nil {
-		// crypto/rand failure is unrecoverable for an id; panic like fsutil.
 		panic(fmt.Sprintf("crypto/rand failed: %v", err))
 	}
 	return fmtHex(buf[:])
@@ -142,14 +163,8 @@ func fmtHex(b []byte) string {
 	return string(out)
 }
 
-// auditLog is the append-only, in-memory audit trail (A09: every security
-// decision is recorded with a request id; never the token or fp raw bytes).
-type auditLog struct {
-	mu      sync.Mutex
-	entries []auditEntry
-}
-
-type auditEntry struct {
+// AuditEntry is one security-relevant event persisted via Store.
+type AuditEntry struct {
 	At        string `json:"at"`
 	Event     string `json:"event"`
 	Detail    string `json:"detail,omitempty"`
@@ -157,25 +172,37 @@ type auditEntry struct {
 	Remote    string `json:"remote,omitempty"`
 }
 
-func (a *auditLog) add(event, detail, rid, remote string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.entries = append(a.entries, auditEntry{
-		At: time.Now().UTC().Format(time.RFC3339), Event: event,
-		Detail: detail, RequestID: rid, Remote: remote,
-	})
-	if len(a.entries) > 10000 {
-		a.entries = a.entries[len(a.entries)-10000:]
+func (s *Server) recordAudit(event, detail, rid string, r *http.Request) {
+	remote := ""
+	if r != nil {
+		remote = s.clientIP(r)
 	}
+	_ = s.store.AppendAudit(AuditEntry{
+		At:        s.now().UTC().Format(time.RFC3339),
+		Event:     event,
+		Detail:    detail,
+		RequestID: rid,
+		Remote:    remote,
+	})
 }
 
-// Snapshot returns a copy of the audit trail for tests and operators.
-func (a *auditLog) Snapshot() []auditEntry {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	out := make([]auditEntry, len(a.entries))
-	copy(out, a.entries)
-	return out
+func (s *Server) clientIP(r *http.Request) string {
+	if s.trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			for _, part := range strings.Split(xff, ",") {
+				cand := strings.TrimSpace(part)
+				if ip := net.ParseIP(cand); ip != nil {
+					return ip.String()
+				}
+			}
+		}
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+			if ip := net.ParseIP(xri); ip != nil {
+				return ip.String()
+			}
+		}
+	}
+	return remoteIP(r)
 }
 
 func remoteIP(r *http.Request) string {
