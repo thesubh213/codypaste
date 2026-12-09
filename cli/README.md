@@ -90,9 +90,10 @@ codypaste connect src/server.ts            # creates a pad and prints a share li
 codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
 ```
 
-Cloud commands call the hosted API, which is not part of this repository.
-They require a reachable API (default `https://api.codypaste.link`, override with
-`--api`). Plaintext HTTP is accepted only for loopback with
+Auth (`auth login/whoami/logout`), plan lease (`lease status/refresh`), and billing
+endpoints are implemented in [`../api/`](../api/cmd/server/main.go). Cloud pad
+sync routes (`/v1/pads`, etc.) are not yet implemented, so cloud pad commands
+keep exiting 4 until added. Plaintext HTTP is accepted only for loopback with
 `--insecure-localhost`; certificate errors are fatal and there is no
 skip-verify flag.
 
@@ -262,22 +263,29 @@ the `y-protocols` sync handshake interoperate with the JS reference.
 ## Transport and pairing
 
 - WebSocket binary frames: `sync` (step1/step2/update), `awareness`, plus CLI
-  `ping`/`pong`, `control`, `chat`, `run`, and `rtt` messages.
+  `ping`/`pong`, `control`, `chat`, `run`, and `rtt` messages, carried inside an
+  app-layer sealed `/sync` channel by default (`cli/internal/seal`: ephemeral
+  X25519 + Ed25519 signatures, directional `c2h`/`h2c` AES-256-GCM keys, seq AAD,
+  strict ordering; `--allow-plaintext` is serve-only debugging). HTTP data routes
+  (`/download`, `/preview`, `/chat`) rely on pinned TLS + auth.
 - The relay binds private interfaces only by default. `0.0.0.0`, a public IP,
   or `public` requires `--i-know-this-is-public` and prints a warning.
 - PIN attempts are limited to 5 per minute, then a 10-minute lockout per
   address. One-time pairing tokens are single-use and expire in 10 minutes.
-  Device keys are pinned; a changed key forces a re-pair (exit 10).
+  Device keys are pinned; a changed key forces a re-pair (exit 10). `host revoke`
+  drops paired WebSocket peers in host memory (clears on restart).
 - Online LAN mode verifies server-signed Ed25519 leases when
   `CODYPASTE_LEASE_VERIFY_KEYS` is set (JSON object of `kid` → base64 public
-  key). It never accepts a PIN alone. Offline mode uses PIN + LAN presence.
+  key). Signed plan leases (`plan.lease`) verify against `PLAN_VERIFY_KEY` /
+  `CODYPASTE_PLAN_VERIFY_KEYS`. Offline mode never accepts a missing PIN on data
+  routes or `/join`+`/sync`.
 - Paired-device tokens are issued by the host, single-use at pairing time, and
-  kept in the keychain; a room PIN is an additional factor, not a substitute
+  kept in secure storage; a room PIN is an additional factor, not a substitute
   for an online lease.
-- `--tls` generates a self-signed certificate, prints its SHA-256 fingerprint,
-  writes the CA PEM to `<config>/relay-ca.pem`, and reports the path in
-  `--json`. Peers trust it explicitly with `CODYPASTE_RELAY_CA=<path>` (a trust
-  anchor, never a skip-verify switch) or by installing the PEM.
+- TLS defaults to on (`serve.tls = true`) using a self-signed cert carrying the
+  relay's Ed25519 identity key; clients pin that identity fingerprint directly
+  (`--tls=false` opts out explicitly; `CODYPASTE_RELAY_CA` remains a secondary
+  PEM path for non-pinned HTTP/WS callers).
 
 ## Configuration
 
@@ -289,10 +297,9 @@ Precedence: **flag > `CODYPASTE_*` environment > profile > default**.
 `config list` prints every effective value and whether it came from a flag,
 environment, profile, file, or default.
 
-Secrets (API token, device credentials) live in the OS keychain where
-available, with a mode-0600 file fallback. They never appear in `--json`, logs,
-or process arguments. `CODYPASTE_NO_KEYCHAIN=1` forces the file fallback for
-headless machines and CI.
+Secrets (API token, device credentials) use 3-tier storage (`OS keychain -> Windows DPAPI -> plaintext base64 secrets-fallback.json mode 0600`). They never
+appear in `--json`, logs, or process arguments. `CODYPASTE_NO_KEYCHAIN=1` forces
+the plaintext file fallback (`storageProtected: false` in `codypaste status --json`).
 
 ## Exit codes
 
@@ -369,18 +376,23 @@ Coverage highlights:
 
 ## Honest limitations
 
-- **Cloud mode needs the API.** This repository does not contain the server
-  yet, so cloud commands return exit 4 until it is running. LAN/offline/device
-  modes are fully self-contained.
-- **Online LAN leases need keys.** Set `CODYPASTE_LEASE_VERIFY_KEYS` to run
-  with cloud authority; otherwise the CLI uses host authority and labels it.
+- **Cloud pad routes are not yet in `api/`.** [`../api/`](../api/cmd/server/main.go)
+  implements CLI auth, `/v1/me`, leases/JWKS, and Stripe billing, while cloud
+  pad sync routes remain absent so cloud pad commands exit 4 until added.
+  LAN/offline/device modes are fully self-contained.
+- **Online LAN & plan leases need keys.** Set `CODYPASTE_LEASE_VERIFY_KEYS` for
+  online LAN relay leases and `CODYPASTE_PLAN_VERIFY_KEYS` (if `PLAN_VERIFY_KEY`
+  is not compiled in) for plan leases; `/v1/keys` JWKS is announcement-only.
+- **AGPL source vs. local gates.** Because the source is AGPL-3.0, local plan
+  checks can be bypassed in modified builds; server authority (`api/`) is the
+  enforcement boundary.
 - **`watch` is Pro; sandbox execution is server-authoritative.** The CLI fails
   `watch` early for UX with exit 9. `run --sandbox` calls the documented
   `/v1/runs` API: free plans get WASM, Pro gets containers, and a 402 from the
   server becomes exit 9. Local `run` is always free.
-- **TLS relays use an explicit trust anchor.** Install the generated
-  `relay-ca.pem` or set `CODYPASTE_RELAY_CA`; there is deliberately no
-  skip-verify switch.
+- **Fingerprint-pinned TLS by default.** Relays default to TLS (`serve.tls=true`)
+  and verify the relay's Ed25519 identity key (`--tls=false` opts out explicitly;
+  there is deliberately no skip-verify switch).
 - **Auto-update needs a signed release feed.** `latest.json` and checksums are
   published with every GitHub release, so `update --check` works; installing
   refuses until an Ed25519 public key and signature are published. A tampered

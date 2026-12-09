@@ -8,11 +8,12 @@ fully offline, pairs devices directly, and lets everyone keep their own editor.
 > two-machine LAN walkthrough, pair devices, enable TLS, recover after a crash,
 > use history, and troubleshoot.
 
-> **Status:** CLI **v1.0.4** · source in [`cli/`](./cli/README.md) · binaries on
+> **Status:** CLI **v1.0.4** · source in [`cli/`](./cli/README.md) · hosted auth/lease/billing API in [`api/`](./api/cmd/server/main.go) · binaries on
 > [GitHub Releases](https://github.com/thesubh213/codypaste/releases). This
-> repository publishes the CLI, its documentation, and the distribution
-> manifests. The hosted API, browser editor, and website source are not part of
-> this repository; cloud commands exit 4 until an API is reachable.
+> repository publishes the CLI, the hosted auth/lease/billing API service (`api/`),
+> its documentation, and distribution manifests. Cloud pad/workspace sync routes
+> (`/v1/pads`, `/v1/workspaces`, etc.) and the browser editor are not yet implemented,
+> so cloud pad commands keep exiting 4 until added.
 
 ## Install
 
@@ -50,10 +51,21 @@ the code, live peer count, a QR for phones, and copy-ready commands.
 - **Browser join page.** A responsive page with the code, live status, QR,
   translations, and a PIN-gated command builder — no app install needed to see
   how to join.
-- **Device pairing.** PIN or one-time token pairing, key pinning, and device
-  management. A changed host key fails loudly instead of silently re-trusting.
-- **TLS on the LAN.** A self-signed relay certificate with an explicit CA trust
-  anchor; there is deliberately no skip-verify switch.
+- **Device pairing & live revocation.** PIN or one-time token pairing,
+  Ed25519 key pinning, `codypaste host devices`, and `codypaste host revoke`
+  (dropping paired peers mid-session). A changed host key fails loudly instead
+  of silently re-trusting.
+- **Fingerprint-pinned TLS + sealed `/sync`.** LAN relays default to TLS using
+  self-signed certs keyed by the relay's Ed25519 identity fingerprint
+  (`--tls=false` opts out explicitly; `CODYPASTE_RELAY_CA` remains a secondary path).
+  Over `/sync`, host and peer negotiate ephemeral X25519 keys with separate
+  directional AES-256-GCM keys and monotonic sequence checks (`--allow-plaintext`
+  for serve-only debugging). HTTP routes (`/download`, `/preview`, `/chat`) rely
+  on pinned TLS + auth.
+- **OS-backed secrets + signed plan leases.** Credentials use keychain / DPAPI
+  with an honest plaintext `secrets-fallback.json` fallback surfaced via
+  `storageProtected`. Offline Pro features verify Ed25519-signed device leases
+  (`codypaste lease status/refresh`) against compiled/configured publisher keys.
 - **Crash recovery.** `--spill` rebuilds the exact CRDT history and file after a
   host crash up to 1 GB.
 - **History and export.** Snapshots, history, diff, restore, import, and an
@@ -83,7 +95,13 @@ make test           # go test ./... -count=1
 make vet            # go vet
 ```
 
-Nothing in this path needs a database, Node, or a container runtime.
+And to run or build the hosted auth/lease/billing API (`api/`):
+
+```bash
+cd api
+go test ./... -count=1
+CGO_ENABLED=0 go build -trimpath ./cmd/server
+```
 
 ## Documentation
 
@@ -100,14 +118,25 @@ Nothing in this path needs a database, Node, or a container runtime.
 
 ## Honest limitations
 
-- **Cloud mode needs the hosted API.** The server is not in this repository, so
-  `auth`, `create`, `connect` (cloud), cloud `join`, `publish`, `ls`, `open`,
-  and `invite --email` exit 4 until it is running. LAN/offline/device modes are
-  fully self-contained.
-- **Online LAN leases need keys.** Set `CODYPASTE_LEASE_VERIFY_KEYS` to run with
-  cloud authority; otherwise the CLI uses host authority and says so.
+- **Cloud pad routes are not yet in `api/`.** The in-repo [`api/`](./api/cmd/server/main.go)
+  implements CLI authentication, `/v1/me`, signed plan leases/JWKS, and Stripe
+  billing; cloud pad/workspace/snapshot sync routes (`/v1/pads`, etc.) are not
+  present yet, so `create`, cloud `connect`, cloud `join`, `publish`, `ls`,
+  `open`, and `invite --email` still exit 4 against `api/`. LAN/offline/device
+  modes are fully self-contained.
+- **Publisher keys for offline leases.** Releases embed `PLAN_VERIFY_KEY`;
+  local source builds without it require `CODYPASTE_PLAN_VERIFY_KEYS` to trust
+  `api/` leases. `/v1/keys` (JWKS) is announcement-only; the CLI never
+  auto-trusts keys fetched over the network.
+- **AGPL source vs. local gates.** Because the CLI source is open under AGPL-3.0,
+  a modified binary can bypass local plan checks; server authority (leases,
+  Stripe billing, future cloud routes) is the actual enforcement boundary.
 - **Premium commands are plan-gated.** `diff`, `restore`, `import`, `watch`, and
   `run --sandbox` exit 9 in a free/offline setup. `export` is never gated.
+- **Host-memory revocation and Linux file fallback.** `host revoke` state is
+  held in the host process memory and clears on restart. On Linux hosts without
+  Secret Service (`CODYPASTE_NO_KEYCHAIN=1`), credentials fall back to a
+  mode-0600 plaintext file (`storageProtected: false`).
 - **Binaries are not code-signed.** Windows SmartScreen and macOS Gatekeeper
   warn on first run; checksums, signatures when published, and GitHub build
   provenance are the trust mechanism.
