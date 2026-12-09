@@ -359,6 +359,11 @@ func devicePing(g *Globals) *cobra.Command {
 			if err != nil {
 				return exitcode.Usagef("%v", err)
 			}
+			// Stored credentials authorize /relay-info for live presence.
+			if cs, cerr := g.Credentials(); cerr == nil {
+				rc.Token, _ = cs.GetSecret("device:" + args[0])
+				rc.Pin, _ = cs.GetSecret("devicepin:" + args[0])
+			}
 			start := time.Now()
 			ctx, cancel := context.WithTimeout(context.Background(), g.Timeout)
 			info, err := rc.Info(ctx)
@@ -457,6 +462,18 @@ func runStatusWatch(ctx context.Context, g *Globals, all bool) error {
 	}
 }
 
+// credentialsStorageProtected reports whether the credentials store currently
+// holds secrets protected by keychain/DPAPI (true when no unprotected
+// fallback tier has been recorded).
+func credentialsStorageProtected(g *Globals) bool {
+	st, err := g.Credentials()
+	if err != nil {
+		return true
+	}
+	_, _ = st.Load()
+	return st.FallbackProtected()
+}
+
 // collectStatus gathers running processes and stored sessions.
 func collectStatus(g *Globals, all bool, fetchPlan bool) ([]client.ControlStatus, []store.Session, entitlements.Entitlements, error) {
 	st, err := g.Store()
@@ -507,10 +524,11 @@ func renderStatus(g *Globals, all bool) error {
 			return err
 		}
 		out.Result("status", map[string]any{
-			"running":      live,
-			"sessions":     sessions,
-			"entitlements": ents.Public(),
-			"version":      buildinfo.Version,
+			"running":          live,
+			"sessions":         sessions,
+			"entitlements":     ents.Public(),
+			"storageProtected": credentialsStorageProtected(g),
+			"version":          buildinfo.Version,
 		})
 		return nil
 	}
@@ -597,6 +615,9 @@ func statusText(g *Globals, all bool, fetchPlan bool) (string, error) {
 					out.Dim(relTime(s.UpdatedAt, now)))
 			}
 		}
+	}
+	if !credentialsStorageProtected(g) {
+		fmt.Fprintf(&b, "  %s %s\n", out.Yellow("▲"), "storage: file fallback (unencrypted)")
 	}
 	b.WriteString("\n  " + out.Dim(fmt.Sprintf("plan %s · history %dd · snapshots %d · execution %s",
 		plan.Plan, plan.Limits.HistoryDays, plan.Limits.Snapshots, plan.Limits.Sandbox)) + "\n")

@@ -1,29 +1,29 @@
-// Package credentials stores the API token in the OS keychain where available,
-// with a 0600 file fallback. Tokens are never printed, logged, or placed in
-// process arguments.
+// Package credentials stores the API token and device secrets in the OS
+// keychain where available, then in Windows-DPAPI-protected files, then in a
+// 0600 plaintext file as the last resort. Tokens are never printed, logged,
+// or placed in process arguments.
 package credentials
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/thesubh213/codypaste/cli/internal/fsutil"
+	"github.com/thesubh213/codypaste/cli/internal/securestore"
 	"github.com/zalando/go-keyring"
 )
 
-const service = "codypaste"
+const (
+	service             = "codypaste"
+	credentialsFileName = "credentials.json"
+	secretsFileName     = "secrets.json"
+)
 
-// keychainDisabled lets headless environments and tests use the 0600 file
-// fallback without touching the OS credential store.
-func keychainDisabled() bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv("CODYPASTE_NO_KEYCHAIN")))
-	return v != "" && v != "0" && v != "false" && v != "no"
-}
+// keychainDisabled lets headless environments and tests force the plaintext
+// file tier; it is shared with securestore so both layers agree.
+func keychainDisabled() bool { return securestore.KeychainDisabled() }
 
 // Credentials is a stored login.
 type Credentials struct {
@@ -41,6 +41,9 @@ type Credentials struct {
 type Store struct {
 	Dir     string
 	Profile string
+
+	// lastTier records how the most recent fallback operation stored data.
+	lastTier securestore.Tier
 }
 
 func (s *Store) key() string {
@@ -51,7 +54,17 @@ func (s *Store) key() string {
 }
 
 func (s *Store) fallbackPath() string {
-	return filepath.Join(s.Dir, "credentials.json")
+	return filepath.Join(s.Dir, credentialsFileName)
+}
+
+// LastTier reports how the most recent fallback operation stored data. An
+// empty result means no fallback operation has run in this process.
+func (s *Store) LastTier() securestore.Tier { return s.lastTier }
+
+// FallbackProtected reports whether the most recent fallback operation kept
+// its contents secret at rest.
+func (s *Store) FallbackProtected() bool {
+	return s.lastTier == "" || securestore.Protected(s.lastTier)
 }
 
 // Load returns stored credentials, or (nil, nil) when none exist.
@@ -62,20 +75,22 @@ func (s *Store) Load() (*Credentials, error) {
 			if err := json.Unmarshal([]byte(raw), &c); err != nil {
 				return nil, fmt.Errorf("keychain entry is corrupt: %w", err)
 			}
+			s.lastTier = securestore.TierKeychain
 			return &c, nil
 		} else if err != nil && !errors.Is(err, keyring.ErrNotFound) {
-			// Keychain unavailable: fall through to the file.
+			// Keychain unavailable: fall through to the protected file.
 		}
 	}
-	data, err := os.ReadFile(s.fallbackPath())
+	raw, tier, err := securestore.UnprotectFile(s.Dir, credentialsFileName)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, securestore.ErrNotFound) {
 			return nil, nil
 		}
 		return nil, err
 	}
+	s.lastTier = tier
 	var all map[string]Credentials
-	if err := json.Unmarshal(data, &all); err != nil {
+	if err := json.Unmarshal(raw, &all); err != nil {
 		return nil, fmt.Errorf("credentials file is corrupt: %w", err)
 	}
 	c, ok := all[s.key()]
@@ -85,7 +100,7 @@ func (s *Store) Load() (*Credentials, error) {
 	return &c, nil
 }
 
-// Save stores credentials. Keychain is preferred; the file is the fallback.
+// Save stores credentials. Keychain is preferred; protected files come next.
 func (s *Store) Save(c *Credentials) error {
 	raw, err := json.Marshal(c)
 	if err != nil {
@@ -93,6 +108,7 @@ func (s *Store) Save(c *Credentials) error {
 	}
 	if !keychainDisabled() {
 		if err := keyring.Set(service, s.key(), string(raw)); err == nil {
+			s.lastTier = securestore.TierKeychain
 			_ = s.removeFileEntry()
 			return nil
 		}
@@ -101,39 +117,57 @@ func (s *Store) Save(c *Credentials) error {
 }
 
 func (s *Store) saveFile(c *Credentials) error {
-	all := map[string]Credentials{}
-	if data, err := os.ReadFile(s.fallbackPath()); err == nil {
-		_ = json.Unmarshal(data, &all)
+	all, err := s.readAll()
+	if err != nil {
+		return err
 	}
 	all[s.key()] = *c
 	raw, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(s.fallbackPath(), append(raw, '\n'), 0o600)
+	tier, err := securestore.ProtectFile(s.Dir, credentialsFileName, append(raw, '\n'))
+	if err != nil {
+		return err
+	}
+	s.lastTier = tier
+	return nil
+}
+
+// readAll reads every profile from the most protected available representation.
+func (s *Store) readAll() (map[string]Credentials, error) {
+	all := map[string]Credentials{}
+	raw, _, err := securestore.UnprotectFile(s.Dir, credentialsFileName)
+	if err != nil {
+		if errors.Is(err, securestore.ErrNotFound) {
+			return all, nil
+		}
+		return nil, err
+	}
+	_ = json.Unmarshal(raw, &all)
+	return all, nil
 }
 
 func (s *Store) removeFileEntry() error {
-	data, err := os.ReadFile(s.fallbackPath())
+	raw, _, err := securestore.UnprotectFile(s.Dir, credentialsFileName)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, securestore.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
 	var all map[string]Credentials
-	if err := json.Unmarshal(data, &all); err != nil {
-		return nil
-	}
+	_ = json.Unmarshal(raw, &all)
 	delete(all, s.key())
 	if len(all) == 0 {
-		return os.Remove(s.fallbackPath())
+		return securestore.DeleteFile(s.Dir, credentialsFileName)
 	}
-	raw, err := json.MarshalIndent(all, "", "  ")
+	out, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(s.fallbackPath(), append(raw, '\n'), 0o600)
+	_, err = securestore.ProtectFile(s.Dir, credentialsFileName, append(out, '\n'))
+	return err
 }
 
 // Delete removes credentials from both stores.
@@ -141,10 +175,8 @@ func (s *Store) Delete() error {
 	if !keychainDisabled() {
 		_ = keyring.Delete(service, s.key())
 	}
-	if err := os.Remove(s.fallbackPath()); err != nil && !os.IsNotExist(err) {
-		return err
-	}
-	return nil
+	s.lastTier = ""
+	return securestore.DeleteFile(s.Dir, credentialsFileName)
 }
 
 // KeychainAvailable probes the OS keychain. It is only called by `doctor` and
@@ -166,7 +198,7 @@ func KeychainAvailable() bool {
 func (s *Store) FilePath() string { return s.fallbackPath() }
 
 // SetSecret stores a named secret (device tokens, pairing credentials) in the
-// keychain, with the 0600 file as a fallback.
+// keychain, with protected files as the fallback.
 func (s *Store) SetSecret(name, value string) error {
 	if !keychainDisabled() {
 		user := "secret:" + s.key() + ":" + name
@@ -185,13 +217,14 @@ func (s *Store) GetSecret(name string) (string, error) {
 			return v, nil
 		}
 	}
-	raw, err := os.ReadFile(s.secretsPath())
+	raw, tier, err := securestore.UnprotectFile(s.Dir, secretsFileName)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, securestore.ErrNotFound) {
 			return "", nil
 		}
 		return "", err
 	}
+	s.lastTier = tier
 	var all map[string]string
 	if err := json.Unmarshal(raw, &all); err != nil {
 		return "", err
@@ -207,26 +240,23 @@ func (s *Store) DeleteSecret(name string) error {
 	return s.updateSecrets(func(m map[string]string) { delete(m, name) })
 }
 
-func (s *Store) secretsPath() string {
-	return filepath.Join(s.Dir, "secrets.json")
-}
-
 func (s *Store) updateSecrets(mutate func(map[string]string)) error {
 	all := map[string]string{}
-	if raw, err := os.ReadFile(s.secretsPath()); err == nil {
+	if raw, _, err := securestore.UnprotectFile(s.Dir, secretsFileName); err == nil {
 		_ = json.Unmarshal(raw, &all)
 	}
 	mutate(all)
 	if len(all) == 0 {
-		err := os.Remove(s.secretsPath())
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return securestore.DeleteFile(s.Dir, secretsFileName)
 	}
 	raw, err := json.MarshalIndent(all, "", "  ")
 	if err != nil {
 		return err
 	}
-	return fsutil.WriteFileAtomic(s.secretsPath(), append(raw, '\n'), 0o600)
+	tier, err := securestore.ProtectFile(s.Dir, secretsFileName, append(raw, '\n'))
+	if err != nil {
+		return err
+	}
+	s.lastTier = tier
+	return nil
 }
