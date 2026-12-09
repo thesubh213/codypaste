@@ -14,21 +14,25 @@ import (
 	"github.com/thesubh213/codypaste/cli/internal/protocol"
 )
 
-// handleDownload serves one document in its original on-disk encoding. When the
-// room is PIN-protected the PIN must be presented (form value, header, or
-// query); the same rate limiter that guards /join and /sync applies.
+// handleDownload serves one document in its original on-disk encoding to an
+// authorized caller: a paired device token, a valid lease, or — in offline
+// rooms — the room PIN. Anonymous downloads are refused even when no PIN is
+// set, so a passive LAN observer can never pull file contents.
 func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	if !s.allowRead(w, r) {
 		return
 	}
 	docID := firstNonEmptyStr(r.URL.Query().Get("doc"), s.PrimaryDoc())
-	if !s.checkDownloadAuth(w, r) {
+	if !s.authorizeRoute(w, r, docID) {
 		return
 	}
 	data, name, contentType, ok := s.DocDownload(docID)
 	if !ok {
-		http.Error(w, "unknown document", http.StatusNotFound)
+		writeError(w, http.StatusNotFound, "unknown document")
 		return
 	}
 	h := w.Header()
@@ -41,19 +45,6 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(data)
-}
-
-// checkDownloadAuth enforces the room PIN with the shared limiter. It writes an
-// error response and returns false when the request is not authorized.
-func (s *Server) checkDownloadAuth(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.Pin == "" {
-		return true
-	}
-	pin := strings.TrimSpace(r.URL.Query().Get("pin"))
-	if pin == "" {
-		pin = strings.TrimSpace(r.Header.Get("X-Codypaste-Pin"))
-	}
-	return s.pinOK(w, r, pin)
 }
 
 // pinOK validates one presented PIN against the limiter.
@@ -73,14 +64,17 @@ func (s *Server) pinOK(w http.ResponseWriter, r *http.Request, pin string) bool 
 }
 
 // handlePreview returns the first N lines of one document as JSON. It is
-// PIN-gated on the same terms as /download so a phone can peek without saving.
+// gated on the same terms as /download so a phone can peek without saving.
 func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	if !s.allowRead(w, r) {
 		return
 	}
 	docID := firstNonEmptyStr(r.URL.Query().Get("doc"), s.PrimaryDoc())
-	if !s.checkDownloadAuth(w, r) {
+	if !s.authorizeRoute(w, r, docID) {
 		return
 	}
 	text, ok := s.DocText(docID)
@@ -130,31 +124,46 @@ func previewLines(text string, n int) (string, bool) {
 	return b.String(), false
 }
 
-// handleMembers returns the live participant list for the join page.
+// handleMembers returns the live participant list for the join page. Peer
+// names, roles, and typing state are presence metadata: they require the same
+// authorization as the data routes.
 func (s *Server) handleMembers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	if !s.allowRead(w, r) {
 		return
 	}
 	docID := r.URL.Query().Get("doc")
+	if !s.authorizeRoute(w, r, docID) {
+		return
+	}
 	peers := s.Members(docID)
 	writeJSON(w, http.StatusOK, map[string]any{"peers": peers, "count": len(peers)})
 }
 
 // handleChat lets the browser join page send a chat message into the session
-// using the same chat protocol the CLI uses. The only shared secret is the room
-// PIN, and the rate limiter applies.
+// using the same chat protocol the CLI uses. Reading the capability probe is
+// public; posting requires the same authorization as the data routes, with the
+// PIN accepted from the body, header, or query.
 func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
+		if !s.allowRead(w, r) {
+			return
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"enabled":     s.cfg.Mode == ModeOffline || s.cfg.Pin == "",
 			"pinRequired": s.cfg.Pin != "",
 		})
 		return
 	case http.MethodPost:
+		if !s.allowRead(w, r) {
+			return
+		}
 	default:
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
 	var body struct {
@@ -169,15 +178,8 @@ func (s *Server) handleChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The page sends the PIN in the body when it has one; a header or query
-	// PIN also works. Validate after decoding so all three forms are equal.
-	presented := body.Pin
-	if presented == "" {
-		presented = strings.TrimSpace(r.URL.Query().Get("pin"))
-	}
-	if presented == "" {
-		presented = strings.TrimSpace(r.Header.Get("X-Codypaste-Pin"))
-	}
-	if !s.pinOK(w, r, presented) {
+	// PIN also works. authorizeRoutePIN accepts all three forms.
+	if !s.authorizeRoutePIN(w, r, "", body.Pin) {
 		return
 	}
 	if strings.TrimSpace(body.Body) == "" {
@@ -321,10 +323,13 @@ func (s *Server) recordChat(msg protocol.ChatMessage) {
 // handleChatMessages returns recent chat for the browser join page.
 func (s *Server) handleChatMessages(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
 		return
 	}
-	if !s.checkDownloadAuth(w, r) {
+	if !s.allowRead(w, r) {
+		return
+	}
+	if !s.authorizeRoute(w, r, r.URL.Query().Get("doc")) {
 		return
 	}
 	limit := 50

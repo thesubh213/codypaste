@@ -237,6 +237,68 @@ func (l *pinLimiter) Success(ip string) {
 	delete(l.failures, ip)
 }
 
+// rateLimiter is a per-key token bucket for public read endpoints. It bounds
+// request floods without punishing the polling cadence of the browser join
+// page, which is why it is generous: sustained 60 requests per minute with a
+// burst of 30 per IP.
+type rateLimiter struct {
+	mu      sync.Mutex
+	buckets map[string]*tokenBucket
+	rate    float64
+	burst   float64
+}
+
+type tokenBucket struct {
+	tokens float64
+	last   time.Time
+}
+
+func newReadLimiter() *rateLimiter {
+	return &rateLimiter{
+		buckets: map[string]*tokenBucket{},
+		rate:    60.0 / 60.0, // one token per second
+		burst:   30,
+	}
+}
+
+func newGlobalLimiter() *rateLimiter {
+	return &rateLimiter{
+		buckets: map[string]*tokenBucket{},
+		rate:    600.0 / 60.0, // 10 req/s aggregate across all callers
+		burst:   300,
+	}
+}
+
+// Allow consumes one token for key, refilling since the last visit.
+func (l *rateLimiter) Allow(key string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.buckets) > 1024 {
+		// Evict buckets that have been idle long enough to refill to full.
+		staleCutoff := now.Add(-10 * time.Minute)
+		for k, v := range l.buckets {
+			if v.last.Before(staleCutoff) {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	b, ok := l.buckets[key]
+	if !ok {
+		b = &tokenBucket{tokens: l.burst, last: now}
+		l.buckets[key] = b
+	}
+	b.tokens += now.Sub(b.last).Seconds() * l.rate
+	if b.tokens > l.burst {
+		b.tokens = l.burst
+	}
+	b.last = now
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens -= 1
+	return true
+}
+
 // ------- spill -------
 
 // Spill is an opt-in append-only update log for offline durability.
@@ -257,13 +319,30 @@ func OpenSpill(dir, key string) (*Spill, error) {
 	return &Spill{path: filepath.Join(dir, key+".yjs"), max: 1024 * 1024 * 1024}, nil
 }
 
-// HasSpill reports whether a non-empty spill log exists for session doc.
+// HasSpill reports whether a recoverable spill log exists: one carrying at
+// least one complete record (the base snapshot). A file whose only bytes are a
+// torn append is not recoverable, so it must not suppress seeding from the
+// bound file; Load truncates such a tail before the next base is written.
 func HasSpill(dir, key string) bool {
 	if dir == "" || key == "" {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(dir, key+".yjs"))
-	return err == nil && info.Size() > 0
+	f, err := os.Open(filepath.Join(dir, key+".yjs"))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [4]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 || n > 512*1024 {
+		return false
+	}
+	buf := make([]byte, n)
+	_, err = io.ReadFull(f, buf)
+	return err == nil
 }
 
 // Append writes one length-prefixed update.
@@ -472,11 +551,17 @@ type TLSMaterial struct {
 	Fingerprint string
 }
 
-// SelfSigned generates a self-signed certificate for the given hosts.
-func SelfSigned(hosts []string) (*TLSMaterial, error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
+// SelfSigned generates a self-signed certificate for the given hosts, keyed by
+// the host's device identity. Because the certificate carries exactly the key
+// whose fingerprint peers pin, a client can verify TLS with no CA file, and a
+// regenerated certificate stays bound to the same identity.
+func SelfSigned(hosts []string, key ed25519.PrivateKey) (*TLSMaterial, error) {
+	if len(key) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("relay needs an Ed25519 identity key for its TLS certificate")
+	}
+	pub, ok := key.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("relay identity key is not an Ed25519 public key")
 	}
 	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
@@ -500,12 +585,12 @@ func SelfSigned(hosts []string) (*TLSMaterial, error) {
 	}
 	tmpl.DNSNames = append(tmpl.DNSNames, "localhost", "codypaste.local")
 	tmpl.IPAddresses = append(tmpl.IPAddresses, net.ParseIP("127.0.0.1"))
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, key)
 	if err != nil {
 		return nil, err
 	}
 	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	keyDER, err := x509.MarshalPKCS8PrivateKey(priv)
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return nil, err
 	}

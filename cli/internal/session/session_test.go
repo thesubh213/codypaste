@@ -79,6 +79,7 @@ func TestFirewallGuidanceMentionsProtocol(t *testing.T) {
 
 func testIdentity(t *testing.T) *identity.Identity {
 	t.Helper()
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	dir, err := os.MkdirTemp("", "sess-id-*")
 	if err != nil {
 		t.Fatal(err)
@@ -134,7 +135,7 @@ func dialPeer(t *testing.T, srv *relay.Server, id *identity.Identity, name, pin 
 		t.Fatalf("%s join: %v", name, err)
 	}
 	replica := document.New("")
-	c := client.New(client.Target{URL: srv.URL(), DocID: "d1", Token: res.Token, Name: name})
+	c := client.New(client.Target{URL: srv.URL(), DocID: "d1", Token: res.Token, Name: name, Identity: id})
 	c.SetSink(replica)
 	runCtx, runCancel := context.WithCancel(context.Background())
 	t.Cleanup(runCancel)
@@ -302,19 +303,19 @@ func TestThreePeersConverge(t *testing.T) {
 // Ending the relay must deliver the "session ended" control frame before the
 // socket closes, so peers exit instead of reconnecting forever.
 func TestSessionEndNotifiesPeer(t *testing.T) {
-	srv, id := startRelay(t, nil, "")
+	srv, id := startRelay(t, nil, "1234")
 	rc, err := client.NewRelayClient(srv.URL(), 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	res, err := rc.Join(ctx, "", "notify-peer", id)
+	res, err := rc.Join(ctx, "1234", "notify-peer", id)
 	cancel()
 	if err != nil {
 		t.Fatal(err)
 	}
 	replica := document.New("")
-	c := client.New(client.Target{URL: srv.URL(), DocID: "d1", Token: res.Token, Name: "notify-peer"})
+	c := client.New(client.Target{URL: srv.URL(), DocID: "d1", Token: res.Token, Name: "notify-peer", Identity: id})
 	c.SetSink(replica)
 	controls := make(chan protocol.Control, 8)
 	c.OnControl = func(ct protocol.Control) {
@@ -347,8 +348,8 @@ func TestSessionEndNotifiesPeer(t *testing.T) {
 // The CLI presence beacon is visible to the relay and therefore to browser
 // participants.
 func TestPresenceReachesRelay(t *testing.T) {
-	srv, id := startRelay(t, nil, "")
-	c, _ := dialPeer(t, srv, id, "header-name", "")
+	srv, id := startRelay(t, nil, "1234")
+	c, _ := dialPeer(t, srv, id, "header-name", "1234")
 	defer c.Stop()
 	if err := c.SendPresence(protocol.Presence{
 		User:   protocol.PresenceUser{ID: "cli-1", Name: "Presence Name", Kind: "cli"},
@@ -389,6 +390,7 @@ func TestReconnectMergesOfflineEdits(t *testing.T) {
 			Docs:      []relay.DocConfig{{ID: "d1", Name: "offline.txt", Language: "text", Bridge: bridge}},
 			Bind:      "127.0.0.1",
 			Port:      port,
+			Pin:       "1234",
 			MaxPeers:  4,
 			TTL:       30 * time.Second,
 		})
@@ -412,7 +414,7 @@ func TestReconnectMergesOfflineEdits(t *testing.T) {
 	srv1 := start(nil)
 	url := srv1.URL()
 	replica := document.New("")
-	c := client.New(client.Target{URL: url, DocID: "d1", Name: "offline-peer"})
+	c := client.New(client.Target{URL: url, DocID: "d1", Name: "offline-peer", Identity: id, PIN: "1234"})
 	c.SetSink(replica)
 	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()

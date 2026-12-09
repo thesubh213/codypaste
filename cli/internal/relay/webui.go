@@ -38,6 +38,7 @@ type joinPageData struct {
 	Lang           string
 	Languages      []i18n.Language
 	T              map[string]string
+	Unlocked       bool
 	Session        string
 	Code           string
 	RawCode        string
@@ -117,7 +118,7 @@ a{color:var(--accent-strong);text-decoration:none}a:hover{text-decoration:underl
 
 func (s *Server) renderJoinPage(w http.ResponseWriter, r *http.Request) {
 	lang := requestLanguage(r)
-	data := s.joinPageData(lang)
+	data := s.joinPageData(lang, r)
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -160,9 +161,16 @@ func (s *Server) pageURL() string {
 	return base + "/j/" + s.cfg.ShortID
 }
 
-func (s *Server) joinPageData(lang string) joinPageData {
+func (s *Server) joinPageData(lang string, r *http.Request) joinPageData {
 	tr := i18n.PageStrings(lang)
+	unlocked := s.requestAuthorized(r)
 	info := s.Info()
+	if !unlocked {
+		// Content-derived metadata never renders for an unauthenticated page
+		// view; the panels show their locked notices instead.
+		info.Docs = nil
+		info.Peers = 0
+	}
 	base := strings.TrimSuffix(s.URL(), "/")
 	hostPort := ""
 	if u, err := url.Parse(base); err == nil {
@@ -230,6 +238,7 @@ func (s *Server) joinPageData(lang string) joinPageData {
 		Lang:           lang,
 		Languages:      i18n.Languages(),
 		T:              tr,
+		Unlocked:       unlocked,
 		Session:        s.cfg.SessionName,
 		Code:           code,
 		RawCode:        s.cfg.ShortID,

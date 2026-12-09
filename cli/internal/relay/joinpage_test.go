@@ -161,15 +161,44 @@ func TestPreviewTruncatesAndIsGated(t *testing.T) {
 	}
 }
 
-func TestJoinPageShowsEveryFileAndNoPIN(t *testing.T) {
+// An unauthenticated page view shows connection metadata and the PIN form but
+// never document names, digests, presence, or chat history.
+func TestJoinPageHidesFilesWithoutCredentials(t *testing.T) {
 	srv, _ := startMultiRelay(t, "4821")
 	code, _, body := httpGet(t, srv.URL()+"/?lang=en")
 	if code != http.StatusOK {
 		t.Fatalf("join page = %d", code)
 	}
 	for _, want := range []string{
-		"Files in this room", "notes.txt", "lesson.py", "python", "Who is here",
-		"Room chat", "Print room card", "Download", "Preview", "sha256",
+		"Files in this room", "Files are hidden until this room is unlocked.",
+		"Who is here stays hidden", "Chat unlocks with the room PIN",
+		"Print room card", shortid.Format("AB2-CD3"), "Workshop Room",
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("join page missing %q", want)
+		}
+	}
+	for _, leak := range []string{"notes.txt", "lesson.py", "alpha", "beta", "sha256", "/download?doc=d1"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("locked join page leaks %q", leak)
+		}
+	}
+	if strings.Contains(body, ">4821<") || strings.Contains(body, `value="4821"`) || strings.Contains(body, "--pin 4821") {
+		t.Fatal("join page embeds the room PIN")
+	}
+}
+
+// Presenting the correct PIN as a query parameter authorizes the page view and
+// renders the full room — and still never embeds the PIN itself.
+func TestJoinPageUnlocksWithPIN(t *testing.T) {
+	srv, _ := startMultiRelay(t, "4821")
+	code, _, body := httpGet(t, srv.URL()+"/?lang=en&pin=4821")
+	if code != http.StatusOK {
+		t.Fatalf("join page = %d", code)
+	}
+	for _, want := range []string{
+		"notes.txt", "lesson.py", "python", "Who is here", "Room chat",
+		"Print room card", "Download", "Preview", "sha256",
 		shortid.Format("AB2-CD3"), "Workshop Room",
 	} {
 		if !strings.Contains(body, want) {
@@ -177,7 +206,7 @@ func TestJoinPageShowsEveryFileAndNoPIN(t *testing.T) {
 		}
 	}
 	if strings.Contains(body, ">4821<") || strings.Contains(body, `value="4821"`) || strings.Contains(body, "--pin 4821") {
-		t.Fatal("join page embeds the room PIN")
+		t.Fatal("unlocked join page embeds the room PIN")
 	}
 	// Every file gets its own command and download link.
 	if !strings.Contains(body, `/download?doc=d1`) || !strings.Contains(body, `/download?doc=d2`) {
@@ -324,9 +353,48 @@ func TestExtendTTLOnlyMovesForward(t *testing.T) {
 	}
 }
 
+// Extending the deadline must also postpone the timer that enforces it; the
+// session must still be serving when the original TTL would have elapsed.
+func TestExtendTTLKeepsSessionServing(t *testing.T) {
+	srv, err := New(Config{
+		Mode:      ModeOffline,
+		SessionID: "EXTENDTTL01",
+		Docs:      []DocConfig{{ID: "d1"}},
+		Bind:      "127.0.0.1",
+		TTL:       300 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.SetIdentity(testIdentity(t))
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Stop() }()
+
+	if _, err := srv.ExtendTTL(5 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	// Well past the original 300ms deadline but inside the extension.
+	time.Sleep(900 * time.Millisecond)
+	select {
+	case <-srv.Done():
+		t.Fatal("the session stopped at the original TTL despite an accepted extension")
+	default:
+	}
+	if info := srv.Info(); info.ExpiresAt == "" {
+		t.Fatal("expiry is missing from relay-info")
+	}
+}
+
 func TestMembersEndpoint(t *testing.T) {
-	srv, _ := startMultiRelay(t, "")
-	code, _, body := httpGet(t, srv.URL()+"/members")
+	// Presence requires authorization: without a credential the endpoint
+	// refuses, even in a room with no PIN.
+	srv, _ := startMultiRelay(t, "4821")
+	if code, _, _ := httpGet(t, srv.URL()+"/members"); code != http.StatusUnauthorized {
+		t.Fatalf("members without a credential = %d", code)
+	}
+	code, _, body := httpGet(t, srv.URL()+"/members?pin=4821")
 	if code != http.StatusOK {
 		t.Fatalf("members = %d", code)
 	}
@@ -400,5 +468,58 @@ func TestControlFrameIsASystemChat(t *testing.T) {
 	}
 	if msg.Kind != "system" || msg.Body == "" {
 		t.Fatalf("control frame = %+v", msg)
+	}
+}
+
+func TestJoinPageBrowserCookieUnlocksWithoutURLPIN(t *testing.T) {
+	srv, _ := startMultiRelay(t, "4821")
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	resp, err := client.Post(srv.URL()+"/join", "application/json", strings.NewReader(`{"pin":"4821","name":"browser","browser":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("browser /join = %d", resp.StatusCode)
+	}
+	var roomCookie *http.Cookie
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "codypaste_room" {
+			roomCookie = ck
+		}
+	}
+	if roomCookie == nil || !roomCookie.HttpOnly || roomCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie = %+v, want HttpOnly SameSite=Strict codypaste_room", roomCookie)
+	}
+
+	// Reload without ?pin= in URL must render the unlocked view when cookie is present.
+	req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/?lang=en", nil)
+	req.AddCookie(roomCookie)
+	pageResp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := io.ReadAll(pageResp.Body)
+	pageResp.Body.Close()
+	body := string(raw)
+	if !strings.Contains(body, `data-unlocked="1"`) || !strings.Contains(body, "notes.txt") {
+		t.Fatalf("cookie-authenticated page did not unlock")
+	}
+
+	// Rotating the room PIN invalidates the old PIN-bound browser cookie.
+	if err := srv.SetPin("9911"); err != nil {
+		t.Fatal(err)
+	}
+	req2, _ := http.NewRequest(http.MethodGet, srv.URL()+"/?lang=en", nil)
+	req2.AddCookie(roomCookie)
+	pageResp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw2, _ := io.ReadAll(pageResp2.Body)
+	pageResp2.Body.Close()
+	if strings.Contains(string(raw2), `data-unlocked="1"`) || strings.Contains(string(raw2), "notes.txt") {
+		t.Fatalf("stale cookie stayed unlocked after PIN rotation")
 	}
 }

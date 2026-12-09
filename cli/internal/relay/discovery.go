@@ -51,7 +51,7 @@ func (s *Server) startDiscovery() {
 			Language:    lang,
 			PinRequired: s.cfg.Pin != "",
 			TLS:         s.cfg.TLS,
-			ExpiresAt:   s.expires.UTC().Format(time.RFC3339),
+			ExpiresAt:   s.ExpiresAt().UTC().Format(time.RFC3339),
 		}
 		if idx.Put(rec) == nil {
 			s.index = idx

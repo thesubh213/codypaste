@@ -27,7 +27,7 @@ its loopback control endpoint, so they work from any terminal on the host.
   codypaste host rename "Workshop 2"
   codypaste host stop`,
 	}
-	cmd.AddCommand(hostPin(g), hostExtend(g), hostRename(g), hostStop(g), hostInfo(g))
+	cmd.AddCommand(hostPin(g), hostExtend(g), hostRename(g), hostStop(g), hostInfo(g), hostDevices(g), hostDeviceRevoke(g))
 	return cmd
 }
 
@@ -223,6 +223,90 @@ func hostInfo(g *Globals) *cobra.Command {
 				if st.ExpiresAt != "" {
 					out.Human("  %-10s %s", out.Dim("expires"), st.ExpiresAt)
 				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&sessionID, "session", "", "session id")
+	return cmd
+}
+
+// hostDevices lists the paired devices the running host knows. Tokens are
+// never shown; the list is what a revocation decision is made from.
+func hostDevices(g *Globals) *cobra.Command {
+	var sessionID string
+	cmd := &cobra.Command{
+		Use:   "devices",
+		Short: "List the devices paired with the running host",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sid, target, err := hostTarget(g, sessionID)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			devices, err := target.Devices(ctx)
+			cancel()
+			if err != nil {
+				return exitcode.Refusedf("cannot list devices: %v", err)
+			}
+			out := g.Output()
+			if devices == nil {
+				devices = []client.ControlDevice{}
+			}
+			out.Result("host_devices", map[string]any{"sessionId": sid, "devices": devices})
+			if !g.JSON {
+				if len(devices) == 0 {
+					out.Human("no paired devices in this session")
+					return nil
+				}
+				for _, d := range devices {
+					marker := out.Green("+")
+					state := out.Dim("offline")
+					if d.Connected {
+						state = out.Green("connected")
+					}
+					if d.Revoked {
+						marker = out.Red("×")
+						state = out.Yellow("revoked")
+					}
+					out.Human("  %s %-20s %-8s %s", marker, out.Bold(d.Name), d.Role, state)
+					if d.Expires != "" {
+						out.Human("    %s", out.Dim("token expires "+d.Expires))
+					}
+				}
+				out.Human("  revoke with: %s", out.Dim("codypaste host revoke <name>"))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&sessionID, "session", "", "session id")
+	return cmd
+}
+
+// hostDeviceRevoke revokes a paired device immediately: its token stops
+// working and its live connection is closed.
+func hostDeviceRevoke(g *Globals) *cobra.Command {
+	var sessionID string
+	cmd := &cobra.Command{
+		Use:     "revoke <name>",
+		Aliases: []string{"remove"},
+		Short:   "Revoke a paired device and disconnect it",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			sid, target, err := hostTarget(g, sessionID)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err = target.RevokeDevice(ctx, args[0])
+			cancel()
+			if err != nil {
+				return exitcode.NotFoundf("cannot revoke %q: %v", args[0], err)
+			}
+			out := g.Output()
+			out.Result("host_device_revoked", map[string]any{"sessionId": sid, "name": args[0]})
+			if !g.JSON {
+				out.Human("%s revoked %s; its token no longer works", out.Green("✓"), out.Bold(args[0]))
 			}
 			return nil
 		},

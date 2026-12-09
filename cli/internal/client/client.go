@@ -4,6 +4,7 @@ package client
 
 import (
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/json"
@@ -18,7 +19,9 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/thesubh213/codypaste/cli/internal/buildinfo"
+	"github.com/thesubh213/codypaste/cli/internal/identity"
 	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/seal"
 )
 
 // Target describes where to sync.
@@ -41,6 +44,14 @@ type Target struct {
 	Name string
 	// PeerID is the CLI's stable peer id for this session.
 	PeerID string
+	// Fingerprint pins the relay identity key ("ed25519:<hex>") for TLS
+	// dials. The relay's certificate must carry exactly this key.
+	Fingerprint string
+	// Identity is this device's keypair, used to seal the app-layer channel.
+	Identity *identity.Identity
+	// HostEDPub is the relay's Ed25519 identity key as published by
+	// /relay-info; the seal accept must be signed by exactly this key.
+	HostEDPub string
 }
 
 // PeerInfo is a participant as seen by the client.
@@ -63,6 +74,8 @@ type Session struct {
 	synced    bool
 	syncCh    chan struct{}
 	syncOnce  sync.Once
+	tls       tlsPin
+	ch        *seal.Channel
 	role      string
 	lastErr   error
 	peers     map[string]PeerInfo
@@ -398,9 +411,17 @@ func (s *Session) write(frame []byte) error {
 
 // writeFrame serialises writes: the library permits one writer at a time, and
 // the ping, RTT, handshake-reply, and update paths all share the socket.
+// Post-handshake frames are sealed with the app-layer AEAD channel.
 func (s *Session) writeFrame(conn *websocket.Conn, frame []byte, timeout time.Duration) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
+	if s.ch != nil {
+		sealed, err := s.ch.Seal(frame)
+		if err != nil {
+			return err
+		}
+		frame = protocol.WrapMessage(protocol.MsgSeal, sealed)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageBinary, frame)
@@ -411,6 +432,65 @@ func (s *Session) notify(sc StateChange) {
 	case s.status <- sc:
 	default:
 	}
+}
+
+// currentChannel returns the seal channel under the write lock.
+func (s *Session) currentChannel() *seal.Channel {
+	s.wmu.Lock()
+	defer s.wmu.Unlock()
+	return s.ch
+}
+
+// sealChannel performs the client side of the app-layer AEAD handshake. The
+// accept signature is verified against the relay identity published by
+// /relay-info (falling back to the announce's own claim on first contact).
+func (s *Session) sealChannel(conn *websocket.Conn, ann seal.Hello) error {
+	// A fresh ephemeral X25519 key per connection: compromise of the device
+	// identity seed no longer decrypts recorded sessions.
+	xk, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return err
+	}
+	offer, err := seal.ClientOffer(xk, s.Target.Identity.PrivateKey())
+	if err != nil {
+		return err
+	}
+	offerFrame, err := protocol.EncodeJSON(protocol.MsgSeal, offer)
+	if err != nil {
+		return err
+	}
+	wctx, wcancel := context.WithTimeout(context.Background(), 15*time.Second)
+	err = conn.Write(wctx, websocket.MessageBinary, offerFrame)
+	wcancel()
+	if err != nil {
+		return fmt.Errorf("seal hello write failed: %w", err)
+	}
+	rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_, data, err := conn.Read(rctx)
+	rcancel()
+	if err != nil {
+		return fmt.Errorf("seal accept read failed: %w", err)
+	}
+	mt, payload, err := protocol.DecodeMessage(data)
+	if err != nil || mt != protocol.MsgSeal {
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "relay did not answer the seal handshake"}
+	}
+	var accept seal.Hello
+	if aerr := protocol.DecodeJSON(payload, &accept); aerr != nil {
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "relay seal accept is invalid"}
+	}
+	expected := s.Target.HostEDPub
+	if expected == "" {
+		expected = ann.EDPub
+	}
+	ch, err := seal.ClientFinish(xk, offer, accept, expected)
+	if err != nil {
+		return &PermanentError{Status: http.StatusBadRequest, Reason: err.Error()}
+	}
+	s.wmu.Lock()
+	s.ch = ch
+	s.wmu.Unlock()
+	return nil
 }
 
 // connectOnce runs one socket lifecycle.
@@ -447,8 +527,11 @@ func (s *Session) connectOnce(ctx context.Context) error {
 		HTTPHeader:      headers,
 		CompressionMode: websocket.CompressionDisabled,
 	}
-	if hc := WebSocketHTTPClient(); hc != nil {
-		opts.HTTPClient = hc
+	// TLS dials verify the relay identity key: the certificate must carry the
+	// pinned fingerprint when one is set, and any first contact is recorded
+	// for the Info cross-check.
+	if s.Target.Fingerprint != "" || relayRootCAs() != nil {
+		opts.HTTPClient = fingerprintHTTPClient(s.Target.Fingerprint, &s.tls)
 	}
 	conn, resp, err := websocket.Dial(dialCtx, wsURL, opts)
 	cancel()
@@ -456,23 +539,73 @@ func (s *Session) connectOnce(ctx context.Context) error {
 		if resp != nil && resp.Body != nil {
 			defer resp.Body.Close()
 			var body struct {
-				Error string `json:"error"`
+				Detail string `json:"detail"`
+				Error  string `json:"error"`
 			}
 			_ = json.NewDecoder(resp.Body).Decode(&body)
+			msg := body.Detail
+			if msg == "" {
+				msg = body.Error
+			}
 			if isPermanentStatus(resp.StatusCode) {
-				reason := body.Error
+				reason := msg
 				if reason == "" {
 					reason = fmt.Sprintf("HTTP %d", resp.StatusCode)
 				}
 				return &PermanentError{Status: resp.StatusCode, Reason: reason}
 			}
-			if body.Error != "" {
-				return fmt.Errorf("%s (HTTP %d)", body.Error, resp.StatusCode)
+			if msg != "" {
+				return fmt.Errorf("%s (HTTP %d)", msg, resp.StatusCode)
 			}
 		}
 		return fmt.Errorf("cannot reach %s: %w", wsURL, err)
 	}
 	conn.SetReadLimit(protocol.MaxFrame + 1024)
+
+	// The relay announces its transport before any sync traffic. A seal
+	// announcement completes the app-layer AEAD handshake; a legacy announce
+	// keeps the unsealed protocol (explicit opt-in on the host). The dial
+	// context is already canceled after Dial, so the handshake gets its own.
+	announceCtx, acancel := context.WithTimeout(context.Background(), 15*time.Second)
+	atype, adata, aerr := conn.Read(announceCtx)
+	acancel()
+	if aerr != nil {
+		_ = conn.Close(websocket.StatusProtocolError, "no transport announce")
+		return fmt.Errorf("relay did not announce its transport: %w", aerr)
+	}
+	if atype != websocket.MessageBinary {
+		_ = conn.Close(websocket.StatusProtocolError, "binary frames only")
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "relay announce is not binary"}
+	}
+	amt, apayload, derr := protocol.DecodeMessage(adata)
+	if derr != nil || amt != protocol.MsgSeal {
+		_ = conn.Close(websocket.StatusProtocolError, "no transport announce")
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "relay did not announce its transport protocol"}
+	}
+	var ann seal.Hello
+	if perr := protocol.DecodeJSON(apayload, &ann); perr != nil {
+		_ = conn.Close(websocket.StatusProtocolError, "bad announce")
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "relay transport announce is invalid"}
+	}
+	switch ann.Kind {
+	case "required":
+		if s.Target.Identity == nil {
+			_ = conn.Close(websocket.StatusPolicyViolation, "no device identity")
+			return &PermanentError{Status: http.StatusBadRequest, Reason: "this relay requires sealed sync frames; this client has no device identity"}
+		}
+		if err := s.sealChannel(conn, ann); err != nil {
+			_ = conn.Close(websocket.StatusPolicyViolation, "seal handshake failed")
+			return err
+		}
+	case "legacy":
+		// Plaintext frames: the host explicitly opted out of sealing.
+		s.wmu.Lock()
+		s.ch = nil
+		s.wmu.Unlock()
+	default:
+		_ = conn.Close(websocket.StatusProtocolError, "unknown transport announce")
+		return &PermanentError{Status: http.StatusBadRequest, Reason: "unknown transport announce"}
+	}
 
 	s.mu.Lock()
 	s.conn = conn
@@ -523,6 +656,19 @@ func (s *Session) pump(ctx context.Context, conn *websocket.Conn) error {
 			}
 			if typ != websocket.MessageBinary {
 				continue
+			}
+			if ch := s.currentChannel(); ch != nil {
+				mt, payload, derr := protocol.DecodeMessage(data)
+				if derr != nil || mt != protocol.MsgSeal {
+					readDone <- errors.New("relay sent an unsealed frame after the handshake")
+					return
+				}
+				inner, oerr := ch.Open(payload)
+				if oerr != nil {
+					readDone <- oerr
+					return
+				}
+				data = inner
 			}
 			s.handleFrame(data)
 		}

@@ -32,6 +32,19 @@ type Handler struct {
 	RotatePIN func(pin string) error
 	ExtendTTL func(d time.Duration) (time.Time, error)
 	Rename    func(name string) error
+	// Paired-device management for the hosting process.
+	Devices      func() []Device
+	RevokeDevice func(name string) error
+}
+
+// Device is the safe host-side description of one paired device.
+type Device struct {
+	Name      string `json:"name"`
+	Role      string `json:"role,omitempty"`
+	Created   string `json:"created,omitempty"`
+	Expires   string `json:"expires,omitempty"`
+	Revoked   bool   `json:"revoked,omitempty"`
+	Connected bool   `json:"connected,omitempty"`
 }
 
 // Status is the /status payload.
@@ -280,6 +293,44 @@ func Start(h Handler) (*Server, error) {
 		}
 		if err := h.Run(out); err != nil {
 			fail(w, http.StatusBadGateway, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	})
+
+	mux.HandleFunc("/devices", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			fail(w, http.StatusUnauthorized, "missing control token")
+			return
+		}
+		if h.Devices == nil {
+			fail(w, http.StatusNotImplemented, "device listing unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"devices": h.Devices()})
+	})
+	mux.HandleFunc("/device/revoke", func(w http.ResponseWriter, r *http.Request) {
+		if !auth(r) {
+			fail(w, http.StatusUnauthorized, "missing control token")
+			return
+		}
+		if r.Method != http.MethodPost {
+			fail(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4*1024)).Decode(&body); err != nil {
+			fail(w, http.StatusBadRequest, "invalid JSON body")
+			return
+		}
+		if h.RevokeDevice == nil {
+			fail(w, http.StatusNotImplemented, "device revocation unavailable")
+			return
+		}
+		if err := h.RevokeDevice(body.Name); err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})

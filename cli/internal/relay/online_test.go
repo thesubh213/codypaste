@@ -35,7 +35,7 @@ func TestOnlineRelayRejectsPINOnly(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://relay/sync?doc=d1", nil)
 	req.RemoteAddr = "192.168.1.9:4444"
 	req.Header.Set("X-Codypaste-Pin", "4821")
-	if _, _, err := srv.authorize(req, "d1"); err == nil {
+	if _, _, _, err := srv.authorize(req, "d1"); err == nil {
 		t.Fatal("online relay accepted PIN-only authentication")
 	}
 
@@ -49,11 +49,14 @@ func TestOnlineRelayRejectsPINOnly(t *testing.T) {
 	}
 	srv.mu.Unlock()
 	req.Header.Set("Authorization", "Bearer "+token)
-	role, _, err := srv.authorize(req, "d1")
+	role, _, gotToken, err := srv.authorize(req, "d1")
 	if err != nil {
 		t.Fatalf("paired device token rejected: %v", err)
 	}
 	if role != RoleEditor {
 		t.Fatalf("role = %q", role)
+	}
+	if gotToken != token {
+		t.Fatal("authorize did not report the device token")
 	}
 }

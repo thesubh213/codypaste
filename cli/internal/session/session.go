@@ -70,6 +70,13 @@ type Config struct {
 	// JoinPIN mints a fresh device token over HTTP on every connect. Hosts
 	// keep their device registry in memory, so a stored token dies with them.
 	JoinPIN string
+	// Fingerprint pins the remote relay's identity key for TLS trust.
+	Fingerprint string
+	// HostEDPub is the remote relay's Ed25519 identity key as published by
+	// /relay-info; the seal accept must be signed by exactly this key.
+	HostEDPub string
+	// AllowPlaintextFrames hosts legacy unsealed sync frames (--allow-plaintext).
+	AllowPlaintextFrames bool
 	// RemoteOffline labels a client whose peer holds host authority.
 	RemoteOffline bool
 
@@ -610,27 +617,28 @@ func (r *Runtime) startRelay() error {
 		}
 	}
 	srv, err := relay.New(relay.Config{
-		Mode:         mode,
-		SessionID:    r.cfg.SessionID,
-		SessionName:  r.cfg.Name,
-		HostName:     r.cfg.Name,
-		Docs:         docs,
-		Bind:         r.cfg.Listen,
-		Port:         r.cfg.Port,
-		Pin:          pin,
-		MaxPeers:     r.cfg.MaxPeers,
-		DefaultRole:  r.roleName(),
-		TLS:          r.cfg.TLS,
-		SpillDir:     r.cfg.SpillDir,
-		SpillKey:     r.spillKey(docID),
-		Recover:      r.recovering,
-		TTL:          r.cfg.TTL,
-		Leases:       r.cfg.Leases,
-		AllowPublic:  r.cfg.AllowPublic,
-		ShortID:      r.cfg.ShortID,
-		Discover:     r.cfg.Discover,
-		DiscoveryDir: r.cfg.ConfigDir,
-		PortFallback: r.cfg.PortFallback,
+		Mode:           mode,
+		SessionID:      r.cfg.SessionID,
+		SessionName:    r.cfg.Name,
+		HostName:       r.cfg.Name,
+		Docs:           docs,
+		Bind:           r.cfg.Listen,
+		Port:           r.cfg.Port,
+		Pin:            pin,
+		MaxPeers:       r.cfg.MaxPeers,
+		DefaultRole:    r.roleName(),
+		TLS:            r.cfg.TLS,
+		SpillDir:       r.cfg.SpillDir,
+		SpillKey:       r.spillKey(docID),
+		Recover:        r.recovering,
+		TTL:            r.cfg.TTL,
+		Leases:         r.cfg.Leases,
+		AllowPublic:    r.cfg.AllowPublic,
+		ShortID:        r.cfg.ShortID,
+		Discover:       r.cfg.Discover,
+		DiscoveryDir:   r.cfg.ConfigDir,
+		PortFallback:   r.cfg.PortFallback,
+		AllowPlaintext: r.cfg.AllowPlaintextFrames,
 	})
 	if err != nil {
 		return exitcode.Refusedf("%v", err)
@@ -752,15 +760,18 @@ func (r *Runtime) spillKey(docID string) string {
 
 func (r *Runtime) startClient() error {
 	target := client.Target{
-		URL:        r.cfg.TargetURL,
-		DocID:      firstNonEmpty(r.cfg.DocID, "d1"),
-		Token:      r.cfg.Token,
-		Lease:      r.cfg.Lease,
-		ShareToken: r.cfg.ShareToken,
-		PIN:        r.pin,
-		Name:       r.cfg.Name,
-		Cookie:     r.cfg.Cookie,
-		Password:   r.cfg.Password,
+		URL:         r.cfg.TargetURL,
+		DocID:       firstNonEmpty(r.cfg.DocID, "d1"),
+		Token:       r.cfg.Token,
+		Lease:       r.cfg.Lease,
+		ShareToken:  r.cfg.ShareToken,
+		PIN:         r.pin,
+		Name:        r.cfg.Name,
+		Cookie:      r.cfg.Cookie,
+		Password:    r.cfg.Password,
+		Fingerprint: r.cfg.Fingerprint,
+		Identity:    r.cfg.Ident,
+		HostEDPub:   r.cfg.HostEDPub,
 	}
 	if r.relay != nil {
 		target.URL = "http://" + strings.TrimPrefix(strings.TrimPrefix(r.relay.URL(), "http://"), "https://")
@@ -1125,6 +1136,27 @@ func (r *Runtime) startControl() error {
 		}
 		h.ExtendTTL = r.relay.ExtendTTL
 		h.Rename = r.relay.Rename
+		h.Devices = func() []control.Device {
+			views := r.relay.Devices()
+			out := make([]control.Device, 0, len(views))
+			for _, v := range views {
+				out = append(out, control.Device{
+					Name: v.Name, Role: v.Role, Created: v.Created,
+					Expires: v.Expires, Revoked: v.Revoked, Connected: v.Connected,
+				})
+			}
+			return out
+		}
+		h.RevokeDevice = func(name string) error {
+			ok, err := r.relay.RevokeDevice(name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("device %q is not paired", name)
+			}
+			return nil
+		}
 		if h.Run == nil {
 			h.Run = func(out protocol.RunOutput) error {
 				r.relay.RunOutput(out)
@@ -1259,6 +1291,9 @@ func (r *Runtime) printBanner() {
 	if r.pin != "" && r.cfg.Serve {
 		fields["pin"] = r.pin
 	}
+	if r.cfg.Serve && r.pin != "" && !r.cfg.TLS {
+		fields["plaintext"] = true
+	}
 	if r.cfg.Mode == Offline {
 		fields["authority"] = "host"
 	}
@@ -1316,6 +1351,9 @@ func (r *Runtime) printBanner() {
 	}
 	if r.pin != "" && r.cfg.Serve {
 		kv(label("pin"), out.Bold(r.pin))
+	}
+	if r.cfg.Serve && r.pin != "" && !r.cfg.TLS {
+		out.Warn("  %s", out.Yellow("plaintext transport: the PIN and file content can be read on this network; run with TLS (on by default) or pair devices instead"))
 	}
 	if r.cfg.Serve && r.cfg.ShortID != "" {
 		joinCmd := "codypaste join " + shortid.Format(r.cfg.ShortID)

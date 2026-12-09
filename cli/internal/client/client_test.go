@@ -102,6 +102,7 @@ func TestAsPermanent(t *testing.T) {
 }
 
 func TestRelayInfoPairAndJoin(t *testing.T) {
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/relay-info", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(RelayInfo{

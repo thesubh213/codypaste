@@ -81,12 +81,13 @@ func TestServeRuntimeLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined, err := rc.Join(ctx, "4821", "peer", testIdentity(t))
+	peerIdent := testIdentity(t)
+	joined, err := rc.Join(ctx, "4821", "peer", peerIdent)
 	if err != nil {
 		t.Fatalf("peer join: %v", err)
 	}
 	replica := document.New("")
-	peer := client.New(client.Target{URL: status.URL, DocID: "d1", Token: joined.Token, Name: "peer"})
+	peer := client.New(client.Target{URL: status.URL, DocID: "d1", Token: joined.Token, Name: "peer", Identity: peerIdent})
 	peer.SetSink(replica)
 	runCtx, runCancel := context.WithCancel(context.Background())
 	defer runCancel()
@@ -335,7 +336,7 @@ func TestRuntimeJoinConflictPolicies(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer hostBridge.Close()
-			srv, _ := startRelay(t, hostBridge, "")
+			srv, _ := startRelay(t, hostBridge, "1234")
 			localPath := filepath.Join(t.TempDir(), "local.txt")
 			if err := os.WriteFile(localPath, []byte("local\n"), 0o644); err != nil {
 				t.Fatal(err)
@@ -345,7 +346,8 @@ func TestRuntimeJoinConflictPolicies(t *testing.T) {
 				Store: store.New(t.TempDir()), Ident: testIdentity(t), ConfigDir: t.TempDir(),
 				Mode: Device, SessionID: "JOINPOLICY" + strings.ToUpper(tc.name), File: localPath,
 				Language: "text", Role: relay.RoleEditor, TargetURL: srv.URL(), DocID: "d1",
-				Join: true, Conflict: tc.policy, Once: true, MaxBytes: 1 << 20,
+				Join: true, Conflict: tc.policy, Once: true, JoinPIN: "1234",
+				MaxBytes: 1 << 20,
 				Debounce: 20 * time.Millisecond, ApplyWindow: 20 * time.Millisecond, LineEndings: "auto",
 			})
 			if err != nil {
@@ -381,7 +383,7 @@ func TestRuntimeJoinDisplayOnly(t *testing.T) {
 		Mode: relay.ModeOffline, SessionID: "DISPLAYSRV01", HostName: "host",
 		Docs:     []relay.DocConfig{{ID: "d1", Name: "d.txt", Language: "text", Initial: "display\n"}},
 		Bind:     "127.0.0.1",
-		Pin:      "",
+		Pin:      "1234",
 		MaxPeers: 4,
 		TTL:      30 * time.Second,
 	})
@@ -399,7 +401,7 @@ func TestRuntimeJoinDisplayOnly(t *testing.T) {
 	rt, err := New(Config{
 		Out: out, Store: store.New(t.TempDir()), Ident: id, ConfigDir: t.TempDir(),
 		Mode: Device, SessionID: "DISPLAYJOIN1", Language: "text", Role: relay.RoleEditor,
-		TargetURL: srv.URL(), DocID: "d1", Join: true, Once: true,
+		TargetURL: srv.URL(), DocID: "d1", Join: true, Once: true, JoinPIN: "1234",
 		MaxBytes: 1 << 20, LineEndings: "auto",
 	})
 	if err != nil {

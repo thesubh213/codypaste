@@ -16,8 +16,10 @@ var (
 const (
 	// Protocol is the sync protocol version the CLI speaks.
 	Protocol = 1
-	// ContractVersion is the LAN lease/protocol contract version.
-	ContractVersion = 1
+	// ContractVersion is the LAN lease/protocol contract version. Version 2
+	// adds the app-layer AEAD channel, default-on TLS keyed by the device
+	// identity, and credential-gated data routes.
+	ContractVersion = 2
 	// JSONSchema is the stable version of the --json NDJSON schema.
 	JSONSchema = 1
 )

@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"io"
@@ -65,7 +67,11 @@ func TestLineAt(t *testing.T) {
 }
 
 func TestSelfSigned(t *testing.T) {
-	mat, err := SelfSigned([]string{"127.0.0.1", "relay.test"})
+	_, idKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mat, err := SelfSigned([]string{"127.0.0.1", "relay.test"}, idKey)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,6 +93,12 @@ func TestSelfSigned(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(cert.DNSNames, ","), "relay.test") {
 		t.Fatalf("DNS SANs = %v", cert.DNSNames)
+	}
+	// The certificate must carry the identity key so the pinned fingerprint
+	// covers the transport.
+	certPub, ok := cert.PublicKey.(ed25519.PublicKey)
+	if !ok || string(certPub) != string(idKey.Public().(ed25519.PublicKey)) {
+		t.Fatal("certificate is not keyed by the identity key")
 	}
 }
 
@@ -136,8 +148,24 @@ func TestRelayHTTPBasics(t *testing.T) {
 	if info.SessionID != "TESTRELAY01" || info.Mode != ModeOffline || !info.PinRequired {
 		t.Fatalf("info = %+v", info)
 	}
-	if info.Docs[0].ID != "d1" || info.Docs[0].Language != "text" {
-		t.Fatalf("docs = %+v", info.Docs)
+	// Unauthenticated callers get redacted metadata: no documents, sizes,
+	// digests, or presence.
+	if len(info.Docs) != 0 || !info.DocsHidden || info.Peers != 0 {
+		t.Fatalf("unauthenticated relay-info must be redacted = %+v", info)
+	}
+
+	// The correct room PIN authorizes the full metadata.
+	resp, err = client.Get(srv.URL() + "/relay-info?pin=4821")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var authed Info
+	if err := json.NewDecoder(resp.Body).Decode(&authed); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if authed.DocsHidden || len(authed.Docs) != 1 || authed.Docs[0].ID != "d1" || authed.Docs[0].Language != "text" {
+		t.Fatalf("authorized docs = %+v", authed.Docs)
 	}
 	if len(srv.DocIDs()) != 1 || srv.PrimaryDoc() != "d1" {
 		t.Fatalf("doc ids = %v primary=%q", srv.DocIDs(), srv.PrimaryDoc())

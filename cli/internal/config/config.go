@@ -51,10 +51,19 @@ type Serve struct {
 	Listen   string `toml:"listen,omitempty" json:"listen"`
 	Port     int    `toml:"port,omitempty" json:"port"`
 	MaxPeers int    `toml:"max_peers,omitempty" json:"maxPeers"`
-	TLS      bool   `toml:"tls,omitempty" json:"tls"`
+	// TLS is nil for the default (on): self-signed TLS keyed by the device
+	// identity is the default transport, and an explicit false is required to
+	// serve plaintext on the LAN.
+	TLS *bool `toml:"tls,omitempty" json:"tls,omitempty"`
 	// Discover advertises sessions over mDNS. nil means the default (on).
 	Discover *bool  `toml:"discover,omitempty" json:"discover,omitempty"`
 	Firewall string `toml:"firewall,omitempty" json:"firewall"`
+}
+
+// TLSEnabled reports whether the relay serves TLS: the default, unless the
+// config explicitly opted out.
+func (s Serve) TLSEnabled() bool {
+	return s.TLS == nil || *s.TLS
 }
 
 // Device is a paired peer.
@@ -381,7 +390,7 @@ func (c *Config) GetKey(key string) (any, bool) {
 	case "serve.max_peers":
 		return c.File.Serve.MaxPeers, true
 	case "serve.tls":
-		return c.File.Serve.TLS, true
+		return c.File.Serve.TLSEnabled(), true
 	case "serve.discover":
 		if c.File.Serve.Discover == nil {
 			return true, true
@@ -507,7 +516,7 @@ func (c *Config) SetKey(key, raw string) error {
 		if err != nil {
 			return fmt.Errorf("serve.tls must be true or false")
 		}
-		c.File.Serve.TLS = b
+		c.File.Serve.TLS = &b
 	case "serve.discover":
 		b, err := strconv.ParseBool(raw)
 		if err != nil {
@@ -570,7 +579,9 @@ func (c *Config) SetKey(key, raw string) error {
 	return nil
 }
 
-// UnsetKey removes a key (or an entire profile/device) from the file.
+// UnsetKey removes a key (or an entire profile/device) from the file. Keys
+// whose zero value means "use the default" can be unset; a key that would
+// become meaningless is rejected with an explanation.
 func (c *Config) UnsetKey(key string) error {
 	parts := strings.Split(strings.ToLower(key), ".")
 	if len(parts) == 1 {
@@ -587,11 +598,32 @@ func (c *Config) UnsetKey(key string) error {
 		case "language":
 			c.File.Language = ""
 			return nil
+		}
+	}
+	if len(parts) == 2 {
+		switch parts[0] + "." + parts[1] {
+		case "serve.port":
+			c.File.Serve.Port = 0
+			return nil
+		case "serve.max_peers":
+			c.File.Serve.MaxPeers = 0
+			return nil
+		case "serve.listen":
+			c.File.Serve.Listen = ""
+			return nil
+		case "serve.tls":
+			// nil means "use the default (on)", which is what unsetting means.
+			c.File.Serve.TLS = nil
+			return nil
 		case "serve.discover":
+			// nil means "use the default (on)", which is what unsetting means.
 			c.File.Serve.Discover = nil
 			return nil
 		case "serve.firewall":
 			c.File.Serve.Firewall = ""
+			return nil
+		case "sync.conflict":
+			c.File.Sync.Conflict = ""
 			return nil
 		}
 	}
@@ -671,7 +703,7 @@ func (c *Config) List() []Setting {
 	add("serve.listen", c.File.Serve.Listen, src("serve.listen"))
 	add("serve.port", c.File.Serve.Port, src("serve.port"))
 	add("serve.max_peers", c.File.Serve.MaxPeers, src("serve.max_peers"))
-	add("serve.tls", c.File.Serve.TLS, src("serve.tls"))
+	add("serve.tls", c.File.Serve.TLSEnabled(), src("serve.tls"))
 	add("serve.discover", c.File.Serve.Discover == nil || *c.File.Serve.Discover, c.discoverSource())
 	add("serve.firewall", c.File.Serve.Firewall, src("serve.firewall"))
 	add("entitlements.cache_ttl_s", c.File.Entitlements.CacheTTLS, src("entitlements.cache_ttl_s"))

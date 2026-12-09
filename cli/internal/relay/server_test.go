@@ -2,13 +2,17 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/coder/websocket"
 	"github.com/thesubh213/codypaste/cli/internal/document"
 	"github.com/thesubh213/codypaste/cli/internal/identity"
 	"github.com/thesubh213/codypaste/cli/internal/syncfile"
@@ -16,6 +20,7 @@ import (
 
 func testIdentity(t *testing.T) *identity.Identity {
 	t.Helper()
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	dir, err := os.MkdirTemp("", "relay-id-*")
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +320,67 @@ func TestSpillTruncatesTornTail(t *testing.T) {
 	}
 }
 
+// A log with no complete record is not recoverable, so it must not be reported
+// as a spill and must not be replayed as an empty base over the bound file.
+func TestHasSpillIgnoresTornOnlyLog(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "key.yjs"), []byte{0, 1}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if HasSpill(dir, "key") {
+		t.Fatal("a torn-only log must not count as recoverable")
+	}
+	s, err := OpenSpill(dir, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Load truncates the torn bytes; a following append writes a real base.
+	if _, err := s.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Append([]byte("base")); err != nil {
+		t.Fatal(err)
+	}
+	if !HasSpill(dir, "key") {
+		t.Fatal("a complete record must count as recoverable")
+	}
+}
+
+// Recovery over a torn log fails loudly instead of seeding an empty base that
+// would overwrite the bound file on the next restart.
+func TestTornSpillRecoveryRefusesToEraseFile(t *testing.T) {
+	spillDir := t.TempDir()
+	path := filepath.Join(t.TempDir(), "bound.txt")
+	original := "precious user content\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spillDir, "SESSION-d1.yjs"), []byte{0, 1}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bridge := syncfile.New(syncfile.Options{Path: path})
+	if err := bridge.OpenRecovered(); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{
+		Mode: ModeOffline, SessionID: "SESSION", HostName: "host",
+		Docs:     []DocConfig{{ID: "d1", Name: "bound.txt", Bridge: bridge}},
+		Bind:     "127.0.0.1",
+		SpillDir: spillDir,
+		Recover:  true,
+	})
+	if err == nil {
+		_ = srv.Stop()
+		bridge.Close()
+		t.Fatal("recovery over a torn log must be refused")
+	}
+	bridge.Close()
+	raw, rerr := os.ReadFile(path)
+	if rerr != nil || string(raw) != original {
+		t.Fatalf("bound file = %q err=%v", raw, rerr)
+	}
+}
+
 func postJSON(t *testing.T, url string, body any) (int, map[string]any) {
 	t.Helper()
 	raw, _ := json.Marshal(body)
@@ -375,5 +441,137 @@ func TestJoinPinLockoutOverHTTP(t *testing.T) {
 	})
 	if code != http.StatusTooManyRequests {
 		t.Fatalf("correct PIN during lockout: %d", code)
+	}
+}
+
+func TestOfflineNoPINFailsClosedOnJoinAndSync(t *testing.T) {
+	srv, id := startTestRelay(t, "", "x")
+	code, _ := postJSON(t, srv.URL()+"/join", map[string]string{
+		"name": "anon", "publicKey": id.PublicKeyBase64(),
+	})
+	if code != http.StatusUnauthorized {
+		t.Fatalf("offline no-PIN /join = %d, want 401", code)
+	}
+	req, _ := http.NewRequest(http.MethodGet, srv.URL()+"/sync?doc=d1", nil)
+	resp, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("offline no-PIN /sync = %d, want 401", resp.StatusCode)
+	}
+}
+
+func TestRelayInfoPINOracleLockout(t *testing.T) {
+	srv, _ := startTestRelay(t, "4821", "secret\n")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for i := 0; i < 5; i++ {
+		resp, err := client.Get(srv.URL() + "/relay-info?pin=0000")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var info Info
+		_ = json.NewDecoder(resp.Body).Decode(&info)
+		resp.Body.Close()
+		if !info.DocsHidden {
+			t.Fatalf("wrong pin revealed docs on attempt %d", i)
+		}
+	}
+	// Lockout must now reject even the right PIN on /download.
+	resp, err := client.Get(srv.URL() + "/download?doc=d1&pin=4821")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after /relay-info PIN oracle lockout, got %d", resp.StatusCode)
+	}
+}
+
+func TestRelayErrorsUseProblemJSON(t *testing.T) {
+	srv, _ := startTestRelay(t, "4821", "x")
+	client := &http.Client{Timeout: 5 * time.Second}
+	for _, tc := range []struct {
+		url  string
+		want int
+	}{
+		{srv.URL() + "/download?doc=d1", http.StatusUnauthorized},
+		{srv.URL() + "/download?doc=missing&pin=4821", http.StatusNotFound},
+	} {
+		resp, err := client.Get(tc.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&body)
+		resp.Body.Close()
+		if resp.StatusCode != tc.want {
+			t.Fatalf("%s -> %d, want %d", tc.url, resp.StatusCode, tc.want)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "application/problem+json") {
+			t.Fatalf("%s Content-Type = %q", tc.url, ct)
+		}
+		if body["detail"] == "" || body["status"] == nil {
+			t.Fatalf("%s problem body = %+v", tc.url, body)
+		}
+	}
+}
+
+func TestRevokeDeviceDropsLivePeerAndPrunesExpired(t *testing.T) {
+	srv, id := startTestRelay(t, "", "x")
+	token := srv.issueDevice("laptop", id.PublicKeyBase64(), RoleEditor, time.Hour)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL(), "http") + "/sync?doc=d1"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader: http.Header{"Authorization": {"Bearer " + token}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(websocket.StatusNormalClosure, "")
+	completeSealHandshake(t, conn, id)
+
+	ok, err := srv.RevokeDevice("laptop")
+	if err != nil || !ok {
+		t.Fatalf("RevokeDevice = %v err=%v", ok, err)
+	}
+	waitClose(t, conn, websocket.StatusPolicyViolation)
+
+	// Revoked device remains visible until its token expires.
+	devs := srv.Devices()
+	if len(devs) != 1 || devs[0].Name != "laptop" || !devs[0].Revoked {
+		t.Fatalf("devices after revoke = %+v", devs)
+	}
+
+	// Once expired and disconnected, Devices() prunes the stale entry.
+	srv.mu.Lock()
+	srv.devices[token].Expires = time.Now().Add(-time.Minute)
+	srv.mu.Unlock()
+	if got := srv.Devices(); len(got) != 0 {
+		t.Fatalf("expired revoked device was not pruned: %+v", got)
+	}
+}
+
+func TestGlobalRateLimiterCapsTraffic(t *testing.T) {
+	srv, _ := startTestRelay(t, "4821", "x")
+	srv.globalLimiter = &rateLimiter{buckets: map[string]*tokenBucket{}, rate: 0.001, burst: 2}
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/relay-info", nil)
+		req.RemoteAddr = "10.0.0." + string(rune('1'+i)) + ":1234"
+		rec := httptest.NewRecorder()
+		srv.handleInfo(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("req %d = %d", i, rec.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/relay-info", nil)
+	req.RemoteAddr = "10.0.0.99:1234"
+	rec := httptest.NewRecorder()
+	srv.handleInfo(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("global cap did not trigger 429: got %d", rec.Code)
 	}
 }

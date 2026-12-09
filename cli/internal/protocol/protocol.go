@@ -21,6 +21,9 @@ const (
 	MsgChat      = 5
 	MsgRun       = 6
 	MsgRTT       = 7
+	// MsgSeal carries the app-layer AEAD handshake (JSON) and, after it, the
+	// sealed envelope of every other frame.
+	MsgSeal = 8
 )
 
 // Sync sub-types.
@@ -232,8 +235,13 @@ func DecodeAwareness(data []byte) ([]AwarenessEntry, error) {
 
 // WrapAwareness frames an awareness payload.
 func WrapAwareness(payload []byte) []byte {
+	return WrapMessage(MsgAwareness, payload)
+}
+
+// WrapMessage frames an arbitrary payload under a message type.
+func WrapMessage(msgType int, payload []byte) []byte {
 	var buf bytes.Buffer
-	WriteVarUint(&buf, MsgAwareness)
+	WriteVarUint(&buf, uint64(msgType))
 	buf.Write(payload)
 	return buf.Bytes()
 }

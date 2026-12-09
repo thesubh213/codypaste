@@ -5,6 +5,8 @@ package relay
 
 import (
 	"context"
+	"crypto/ecdh"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +30,7 @@ import (
 	"github.com/thesubh213/codypaste/cli/internal/fsutil"
 	"github.com/thesubh213/codypaste/cli/internal/identity"
 	"github.com/thesubh213/codypaste/cli/internal/protocol"
+	"github.com/thesubh213/codypaste/cli/internal/seal"
 	"github.com/thesubh213/codypaste/cli/internal/shortid"
 	"github.com/thesubh213/codypaste/cli/internal/syncfile"
 )
@@ -84,6 +87,10 @@ type Config struct {
 	// PortFallback lets Start try the next free port when the requested one is
 	// reserved (Hyper-V/WSL on Windows) or already in use.
 	PortFallback bool
+	// AllowPlaintext serves legacy unsealed sync frames. It is a debugging
+	// opt-out of the app-layer AEAD channel; TLS and access control still
+	// apply, and the announce tells peers the relay is legacy.
+	AllowPlaintext bool
 }
 
 // Info is the public /relay-info payload.
@@ -108,6 +115,11 @@ type Info struct {
 	StartedAt   string    `json:"startedAt"`
 	ExpiresAt   string    `json:"expiresAt"`
 	URLs        []string  `json:"urls"`
+	// DocsHidden reports that document metadata was withheld from an
+	// unauthenticated caller; the fields are still present for authorized ones.
+	DocsHidden bool `json:"docsHidden,omitempty"`
+	// SealRequired reports that sync frames must be app-layer sealed.
+	SealRequired bool `json:"sealRequired"`
 }
 
 // DocInfo describes one document.
@@ -191,26 +203,31 @@ type Server struct {
 	cfg Config
 	inf *identity.Identity
 
-	mu         sync.Mutex
-	http       *http.Server
-	listener   net.Listener
-	started    time.Time
-	expires    time.Time
-	urls       []string
-	host       string
-	port       int
-	docs       map[string]*docState
-	peers      map[*peer]struct{}
-	devices    map[string]*deviceToken
-	pairs      map[string]*pairToken
-	limiter    *pinLimiter
-	advertiser *discovery.Advertiser
-	index      *discovery.Index
-	closed     atomic.Bool
-	done       chan struct{}
-	stopOnce   sync.Once
-	tlsInfo    *TLSMaterial
-	chatLog    *chatRing
+	mu            sync.Mutex
+	http          *http.Server
+	listener      net.Listener
+	started       time.Time
+	expires       time.Time
+	urls          []string
+	host          string
+	port          int
+	docs          map[string]*docState
+	peers         map[*peer]struct{}
+	devices       map[string]*deviceToken
+	pairs         map[string]*pairToken
+	limiter       *pinLimiter
+	readLimiter   *rateLimiter
+	globalLimiter *rateLimiter
+	advertiser    *discovery.Advertiser
+	index         *discovery.Index
+	closed        atomic.Bool
+	done          chan struct{}
+	stopOnce      sync.Once
+	tlsInfo       *TLSMaterial
+	chatLog       *chatRing
+	// ttlTimer enforces expires; ExtendTTL resets it so an extension actually
+	// postpones the stop instead of only moving the reported deadline.
+	ttlTimer *time.Timer
 }
 
 type deviceToken struct {
@@ -218,6 +235,23 @@ type deviceToken struct {
 	PublicKey string `json:"publicKey"`
 	Role      string `json:"role"`
 	Expires   time.Time
+	Created   time.Time
+	Revoked   bool
+	// pinBound binds browser unlock cookies to the room PIN active when issued,
+	// so rotating the room PIN invalidates prior browser unlock cookies.
+	pinBound string
+	hasPin   bool
+}
+
+// DeviceView is the safe host-side description of a paired device: the token
+// itself is never exposed.
+type DeviceView struct {
+	Name      string `json:"name"`
+	Role      string `json:"role"`
+	Created   string `json:"created,omitempty"`
+	Expires   string `json:"expires,omitempty"`
+	Revoked   bool   `json:"revoked,omitempty"`
+	Connected bool   `json:"connected,omitempty"`
 }
 
 type pairToken struct {
@@ -265,17 +299,19 @@ func New(cfg Config) (*Server, error) {
 	}
 	cfg.Bind = bind
 	s := &Server{
-		cfg:     cfg,
-		started: time.Now(),
-		expires: time.Now().Add(cfg.TTL),
-		urls:    urls,
-		docs:    map[string]*docState{},
-		peers:   map[*peer]struct{}{},
-		devices: map[string]*deviceToken{},
-		pairs:   map[string]*pairToken{},
-		limiter: newPINLimiter(),
-		chatLog: newChatRing(),
-		done:    make(chan struct{}),
+		cfg:           cfg,
+		started:       time.Now(),
+		expires:       time.Now().Add(cfg.TTL),
+		urls:          urls,
+		docs:          map[string]*docState{},
+		peers:         map[*peer]struct{}{},
+		devices:       map[string]*deviceToken{},
+		pairs:         map[string]*pairToken{},
+		limiter:       newPINLimiter(),
+		readLimiter:   newReadLimiter(),
+		globalLimiter: newGlobalLimiter(),
+		chatLog:       newChatRing(),
+		done:          make(chan struct{}),
 	}
 	for _, dc := range cfg.Docs {
 		if dc.ID == "" {
@@ -328,6 +364,14 @@ func New(cfg Config) (*Server, error) {
 					}
 				}
 			} else {
+				if cfg.Recover {
+					// Recover was requested but the log carries no complete
+					// record (a torn append). The bridge was opened empty for
+					// replay, so seeding a base here would replace the file's
+					// content with that empty state on the next restart.
+					return nil, fmt.Errorf(
+						"spill log for %s is not recoverable; remove it to start from the bound file, or restore the file first", dc.ID)
+				}
 				// The log always starts with a full-state snapshot so a later
 				// restart can rebuild history exactly, not just the text.
 				var base []byte
@@ -373,7 +417,7 @@ func (s *Server) Start() error {
 	s.host = host
 	scheme := "http"
 	if s.cfg.TLS {
-		tlsMat, err := SelfSigned(s.urls)
+		tlsMat, err := SelfSigned(s.urls, s.inf.PrivateKey())
 		if err != nil {
 			_ = ln.Close()
 			return err
@@ -417,13 +461,17 @@ func (s *Server) Start() error {
 		_ = s.http.Serve(ln)
 	}()
 	s.startDiscovery()
+	s.mu.Lock()
+	s.ttlTimer = time.AfterFunc(s.cfg.TTL, func() { _ = s.Stop() })
+	s.mu.Unlock()
 	go func() {
-		timer := time.NewTimer(s.cfg.TTL)
-		defer timer.Stop()
 		select {
-		case <-timer.C:
-			_ = s.Stop()
 		case <-s.done:
+			s.mu.Lock()
+			if s.ttlTimer != nil {
+				s.ttlTimer.Stop()
+			}
+			s.mu.Unlock()
 		}
 	}()
 	return nil
@@ -456,10 +504,25 @@ func (s *Server) ShortID() string { return s.cfg.ShortID }
 func (s *Server) Port() int { return s.port }
 
 // ExpiresAt returns the auto-stop deadline.
-func (s *Server) ExpiresAt() time.Time { return s.expires }
+func (s *Server) ExpiresAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.expires
+}
 
 // PinRequired reports whether the room needs a PIN.
-func (s *Server) PinRequired() bool { return s.cfg.Pin != "" }
+func (s *Server) PinRequired() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Pin != ""
+}
+
+// pin returns the current room PIN under the lock.
+func (s *Server) pin() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.cfg.Pin
+}
 
 // SetPin replaces the room PIN. It returns an error for a malformed value.
 func (s *Server) SetPin(pin string) error {
@@ -480,12 +543,13 @@ func (s *Server) SetPin(pin string) error {
 	return nil
 }
 
-// ExtendTTL pushes the auto-stop deadline out by d. The extension is measured
-// from the later of now and the current deadline, so it can only ever move the
-// deadline forward, and the result is capped at 8 hours from now.
+// ExtendTTL pushes the auto-stop deadline out by d and resets the timer that
+// enforces it. The extension is measured from the later of now and the current
+// deadline, so it can only ever move the deadline forward, and the result is
+// capped at 8 hours from now.
 func (s *Server) ExtendTTL(d time.Duration) (time.Time, error) {
 	if d <= 0 {
-		return s.expires, fmt.Errorf("extension must be positive")
+		return s.ExpiresAt(), fmt.Errorf("extension must be positive")
 	}
 	now := time.Now()
 	s.mu.Lock()
@@ -499,6 +563,13 @@ func (s *Server) ExtendTTL(d time.Duration) (time.Time, error) {
 		return s.expires, fmt.Errorf("a session cannot outlive 8 hours from now")
 	}
 	s.expires = next
+	if s.ttlTimer != nil {
+		// A nil or already-fired timer cannot postpone anything, so only reset
+		// while the relay is still running.
+		if !s.closed.Load() {
+			s.ttlTimer.Reset(time.Until(next))
+		}
+	}
 	return next, nil
 }
 
@@ -578,21 +649,22 @@ func (s *Server) Info() Info {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	inf := Info{
-		Version:     buildinfo.Version,
-		Protocol:    buildinfo.Protocol,
-		Contract:    ContractVersion,
-		Mode:        s.cfg.Mode,
-		Authority:   "cloud",
-		SessionID:   s.cfg.SessionID,
-		Session:     s.cfg.SessionName,
-		ShortID:     s.cfg.ShortID,
-		Peers:       len(s.peers),
-		MaxPeers:    s.cfg.MaxPeers,
-		PinRequired: s.cfg.Pin != "",
-		TLS:         s.cfg.TLS,
-		StartedAt:   s.started.UTC().Format(time.RFC3339),
-		ExpiresAt:   s.expires.UTC().Format(time.RFC3339),
-		URLs:        append([]string(nil), s.urls...),
+		Version:      buildinfo.Version,
+		Protocol:     buildinfo.Protocol,
+		Contract:     ContractVersion,
+		Mode:         s.cfg.Mode,
+		Authority:    "cloud",
+		SessionID:    s.cfg.SessionID,
+		Session:      s.cfg.SessionName,
+		ShortID:      s.cfg.ShortID,
+		Peers:        len(s.peers),
+		MaxPeers:     s.cfg.MaxPeers,
+		PinRequired:  s.cfg.Pin != "",
+		TLS:          s.cfg.TLS,
+		StartedAt:    s.started.UTC().Format(time.RFC3339),
+		ExpiresAt:    s.expires.UTC().Format(time.RFC3339),
+		URLs:         append([]string(nil), s.urls...),
+		SealRequired: !s.cfg.AllowPlaintext,
 	}
 	if len(s.urls) > 0 {
 		inf.JoinURL = strings.TrimSuffix(s.urls[0], "/") + "/"
@@ -832,15 +904,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "session": s.cfg.SessionID})
 }
 
+func (s *Server) allowRead(w http.ResponseWriter, r *http.Request) bool {
+	now := time.Now()
+	if (s.globalLimiter != nil && !s.globalLimiter.Allow("global", now)) || !s.readLimiter.Allow(remoteIP(r), now) {
+		writeError(w, http.StatusTooManyRequests, "too many requests")
+		return false
+	}
+	return true
+}
+
 func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
+	if !s.allowRead(w, r) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	_ = json.NewEncoder(w).Encode(s.Info())
+	info := s.Info()
+	if !s.requestAuthorized(r) {
+		// Unauthenticated callers get connection metadata only. Document
+		// names, sizes, digests, and presence are content-derived metadata
+		// that a passive LAN observer must not collect for free.
+		info.Docs = nil
+		info.Peers = 0
+		info.DocsHidden = true
+	}
+	_ = json.NewEncoder(w).Encode(info)
 }
 
 func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !s.allowRead(w, r) {
 		return
 	}
 	if s.cfg.Mode == ModeOnline {
@@ -851,6 +947,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		Pin       string `json:"pin"`
 		Name      string `json:"name"`
 		PublicKey string `json:"publicKey"`
+		Browser   bool   `json:"browser"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -861,13 +958,36 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many PIN attempts; try again in %s", wait.Round(time.Second)))
 		return
 	}
-	if s.cfg.Pin != "" && req.Pin != s.cfg.Pin {
+	currPin := s.pin()
+	if s.cfg.Mode == ModeOffline && currPin == "" {
+		// Fail closed: a room without a PIN must not mint device tokens
+		// for anonymous joiners.
+		writeError(w, http.StatusUnauthorized, "offline relay has no PIN set; join with the room PIN to obtain a device token")
+		return
+	}
+	if currPin != "" && req.Pin != currPin {
 		s.limiter.Fail(ip, time.Now())
 		writeError(w, http.StatusUnauthorized, "incorrect PIN")
 		return
 	}
 	s.limiter.Success(ip)
-	token := s.issueDevice(req.Name, req.PublicKey, s.cfg.DefaultRole, time.Until(s.expires))
+	token := s.issueDevice(req.Name, req.PublicKey, s.cfg.DefaultRole, time.Until(s.ExpiresAt()))
+	if req.Browser {
+		s.mu.Lock()
+		if dev := s.devices[token]; dev != nil {
+			dev.hasPin = true
+			dev.pinBound = currPin
+		}
+		s.mu.Unlock()
+		http.SetCookie(w, &http.Cookie{
+			Name:     "codypaste_room",
+			Value:    token,
+			Path:     "/",
+			HttpOnly: true,
+			SameSite: http.SameSiteStrictMode,
+			Secure:   s.cfg.TLS,
+		})
+	}
 	info := s.Info()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"token":       token,
@@ -883,7 +1003,10 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
+		writeError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	if !s.allowRead(w, r) {
 		return
 	}
 	var req struct {
@@ -916,12 +1039,13 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 	}
-	if !authorized && req.Pin != "" && s.cfg.Pin != "" && s.cfg.Mode == ModeOffline {
+	currPin := s.pin()
+	if !authorized && req.Pin != "" && currPin != "" && s.cfg.Mode == ModeOffline {
 		if ok, wait := s.limiter.Allowed(ip, time.Now()); !ok {
 			writeError(w, http.StatusTooManyRequests, fmt.Sprintf("too many PIN attempts; try again in %s", wait.Round(time.Second)))
 			return
 		}
-		if req.Pin == s.cfg.Pin {
+		if req.Pin == currPin {
 			authorized = true
 			s.limiter.Success(ip)
 		} else {
@@ -952,9 +1076,72 @@ func (s *Server) issueDevice(name, publicKey, role string, ttl time.Duration) st
 	}
 	token := fsutil.Token(40)
 	s.mu.Lock()
-	s.devices[token] = &deviceToken{Name: name, PublicKey: publicKey, Role: role, Expires: time.Now().Add(ttl)}
+	s.devices[token] = &deviceToken{Name: name, PublicKey: publicKey, Role: role, Expires: time.Now().Add(ttl), Created: time.Now()}
 	s.mu.Unlock()
 	return token
+}
+
+// Devices lists paired devices without exposing their tokens.
+func (s *Server) Devices() []DeviceView {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	connected := map[string]bool{}
+	for p := range s.peers {
+		if p.authToken != "" {
+			connected[p.authToken] = true
+		}
+	}
+	now := time.Now()
+	out := make([]DeviceView, 0, len(s.devices))
+	for token, dev := range s.devices {
+		if now.After(dev.Expires) && !connected[token] {
+			delete(s.devices, token)
+			continue
+		}
+		out = append(out, DeviceView{
+			Name: dev.Name, Role: dev.Role,
+			Created:   dev.Created.UTC().Format(time.RFC3339),
+			Expires:   dev.Expires.UTC().Format(time.RFC3339),
+			Revoked:   dev.Revoked,
+			Connected: connected[token],
+		})
+	}
+	return out
+}
+
+// RevokeDevice revokes every token issued under name and disconnects peers
+// that authenticated with them. It reports whether a device was found.
+func (s *Server) RevokeDevice(name string) (bool, error) {
+	if strings.TrimSpace(name) == "" {
+		return false, fmt.Errorf("a device name is required")
+	}
+	s.mu.Lock()
+	var tokens []string
+	for token, dev := range s.devices {
+		if dev.Name == name && !dev.Revoked {
+			dev.Revoked = true
+			tokens = append(tokens, token)
+		}
+	}
+	var targets []*peer
+	for p := range s.peers {
+		for _, token := range tokens {
+			if p.authToken == token {
+				targets = append(targets, p)
+				break
+			}
+		}
+	}
+	s.mu.Unlock()
+	if len(tokens) == 0 {
+		return false, nil
+	}
+	for _, p := range targets {
+		frame, _ := protocol.EncodeJSON(protocol.MsgControl, protocol.Control{Type: protocol.ControlLease, Reason: "device was revoked by the host"})
+		p.writeNow(frame)
+		p.closeWith(websocket.StatusPolicyViolation, "device revoked")
+	}
+	return true, nil
 }
 
 // handleControlDisabled keeps the relay's LAN surface free of control routes:
@@ -975,6 +1162,8 @@ type peer struct {
 	name      string
 	role      string
 	remote    string
+	authToken string
+	ch        *seal.Channel
 	send      chan []byte
 	done      chan struct{}
 	queued    atomic.Int64
@@ -1071,8 +1260,19 @@ func (p *peer) sendLoop(ctx context.Context) {
 		case <-p.done:
 			return
 		case frame := <-p.send:
+			rawLen := len(frame)
 			writeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			p.wmu.Lock()
+			if p.ch != nil {
+				sealed, serr := p.ch.Seal(frame)
+				if serr != nil {
+					p.wmu.Unlock()
+					cancel()
+					p.closeWith(websocket.StatusPolicyViolation, "seal failed")
+					return
+				}
+				frame = protocol.WrapMessage(protocol.MsgSeal, sealed)
+			}
 			err := p.conn.Write(writeCtx, websocket.MessageBinary, frame)
 			p.wmu.Unlock()
 			cancel()
@@ -1080,14 +1280,15 @@ func (p *peer) sendLoop(ctx context.Context) {
 				p.closeWith(websocket.StatusGoingAway, "write failed")
 				return
 			}
-			p.queued.Add(-int64(len(frame)))
+			p.queued.Add(-int64(rawLen))
 		}
 	}
 }
 
 // writeNow sends a control frame before a close, so lifecycle notices (kick,
 // session ended, lease expired) are not dropped by the close racing the send
-// queue. It serializes with sendLoop through wmu.
+// queue. It serializes with sendLoop through wmu, and seals inside wmu so
+// sequence numbers never arrive out of order.
 func (p *peer) writeNow(frame []byte) {
 	if p.closed.Load() {
 		return
@@ -1095,8 +1296,15 @@ func (p *peer) writeNow(frame []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
 	p.wmu.Lock()
+	defer p.wmu.Unlock()
+	if p.ch != nil {
+		sealed, err := p.ch.Seal(frame)
+		if err != nil {
+			return
+		}
+		frame = protocol.WrapMessage(protocol.MsgSeal, sealed)
+	}
 	_ = p.conn.Write(ctx, websocket.MessageBinary, frame)
-	p.wmu.Unlock()
 }
 
 func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
@@ -1113,7 +1321,7 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "relay is stopping")
 		return
 	}
-	role, leaseExp, err := s.authorize(r, docID)
+	role, leaseExp, authToken, err := s.authorize(r, docID)
 	if err != nil {
 		code := http.StatusUnauthorized
 		if errors.Is(err, errSessionFull) {
@@ -1123,25 +1331,62 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Origin verification stays on (the library default): browser sockets from
+	// any origin other than the relay itself are refused, which removes the
+	// cross-site WebSocket handshake. CLI clients send no Origin header and are
+	// unaffected.
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		InsecureSkipVerify: true, // LAN relay; authorization is PIN/lease based.
-		CompressionMode:    websocket.CompressionDisabled,
+		CompressionMode: websocket.CompressionDisabled,
 	})
 	if err != nil {
 		return
 	}
 	conn.SetReadLimit(protocol.MaxFrame + 1024)
 
+	// The app-layer AEAD channel is announced before any sync traffic and is
+	// mandatory unless plaintext frames were explicitly allowed.
+	var ch *seal.Channel
+	if err := s.sendAnnounce(conn); err != nil {
+		conn.Close(websocket.StatusProtocolError, "announce write failed")
+		return
+	}
+	if !s.cfg.AllowPlaintext {
+		deviceKey := ""
+		if authToken != "" {
+			s.mu.Lock()
+			dev := s.devices[authToken]
+			s.mu.Unlock()
+			if dev != nil {
+				deviceKey = dev.PublicKey
+			}
+		}
+		var hsErr error
+		ch, hsErr = s.sealHandshake(conn, deviceKey)
+		if hsErr != nil {
+			frame, _ := protocol.EncodeJSON(protocol.MsgControl, protocol.Control{
+				Type:    "seal_required",
+				Message: "this relay requires sealed sync frames; upgrade the CLI (" + hsErr.Error() + ")",
+			})
+			writeCtx, wcancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = conn.Write(writeCtx, websocket.MessageBinary, frame)
+			wcancel()
+			conn.Close(websocket.StatusPolicyViolation, "seal handshake failed")
+			return
+		}
+	}
+
 	p := &peer{
-		conn:   conn,
-		doc:    d,
-		docID:  docID,
-		id:     sanitizeID(header(r, "X-Codypaste-Peer-Id")),
-		name:   decodeName(header(r, "X-Codypaste-Name")),
-		role:   role,
-		remote: remoteIP(r),
-		send:   make(chan []byte, 256),
-		done:   make(chan struct{}),
+		conn:      conn,
+		doc:       d,
+		docID:     docID,
+		id:        sanitizeID(header(r, "X-Codypaste-Peer-Id")),
+		name:      decodeName(header(r, "X-Codypaste-Name")),
+		role:      role,
+		remote:    remoteIP(r),
+		authToken: authToken,
+		ch:        ch,
+		send:      make(chan []byte, 256),
+		done:      make(chan struct{}),
 	}
 	if p.id == "" {
 		p.id = fsutil.Token(8)
@@ -1201,6 +1446,23 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			p.closeWith(websocket.StatusProtocolError, "malformed frame")
 			return
+		}
+		if p.ch != nil {
+			// Everything after the handshake must arrive sealed.
+			if mt != protocol.MsgSeal {
+				p.closeWith(websocket.StatusPolicyViolation, "unsealed frame after handshake")
+				return
+			}
+			inner, openErr := p.ch.Open(payload)
+			if openErr != nil {
+				p.closeWith(websocket.StatusProtocolError, "sealed frame refused: "+openErr.Error())
+				return
+			}
+			mt, payload, err = protocol.DecodeMessage(inner)
+			if err != nil {
+				p.closeWith(websocket.StatusProtocolError, "malformed frame")
+				return
+			}
 		}
 		switch mt {
 		case protocol.MsgSync:
@@ -1289,55 +1551,253 @@ func (s *Server) handleSync(w http.ResponseWriter, r *http.Request) {
 
 var errSessionFull = errors.New("session is full")
 
-func (s *Server) authorize(r *http.Request, docID string) (string, time.Time, error) {
+// sealAnnounce tells a new peer which transport this relay speaks before any
+// sync traffic: required (default) demands the AEAD handshake; legacy keeps
+// the plaintext protocol for hosts that opted out explicitly.
+func (s *Server) sealAnnounce() seal.Hello {
+	kind := "required"
+	if s.cfg.AllowPlaintext {
+		kind = "legacy"
+	}
+	return seal.Hello{
+		Kind:  kind,
+		V:     1,
+		EDPub: s.inf.PublicKeyBase64(),
+	}
+}
+
+func (s *Server) sendAnnounce(conn *websocket.Conn) error {
+	announceFrame, err := protocol.EncodeJSON(protocol.MsgSeal, s.sealAnnounce())
+	if err != nil {
+		return err
+	}
+	writeCtx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = conn.Write(writeCtx, websocket.MessageBinary, announceFrame)
+	wcancel()
+	return err
+}
+
+// sealHandshake runs the server side of the app-layer AEAD handshake: read the
+// client hello, verify it (optionally against the paired device key), sign the
+// accept, and derive the shared channel. The transport announce must already
+// have been sent.
+func (s *Server) sealHandshake(conn *websocket.Conn, deviceKey string) (*seal.Channel, error) {
+	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	mt, data, err := conn.Read(readCtx)
+	cancel()
+	if err != nil {
+		return nil, fmt.Errorf("no seal hello arrived: %w", err)
+	}
+	if mt != websocket.MessageBinary {
+		return nil, fmt.Errorf("binary frames only")
+	}
+	frameType, payload, err := protocol.DecodeMessage(data)
+	if err != nil || frameType != protocol.MsgSeal {
+		return nil, fmt.Errorf("expected a seal hello frame")
+	}
+	var hello seal.Hello
+	if err := protocol.DecodeJSON(payload, &hello); err != nil {
+		return nil, fmt.Errorf("seal hello is invalid: %w", err)
+	}
+	// A fresh ephemeral X25519 key per connection: compromise of the host
+	// identity seed no longer decrypts recorded sessions.
+	hostX, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	accept, ch, err := seal.HostAccept(hostX, s.inf.PrivateKey(), hello, deviceKey)
+	if err != nil {
+		return nil, err
+	}
+	acceptFrame, err := protocol.EncodeJSON(protocol.MsgSeal, accept)
+	if err != nil {
+		return nil, err
+	}
+	writeCtx, wcancel := context.WithTimeout(context.Background(), 10*time.Second)
+	err = conn.Write(writeCtx, websocket.MessageBinary, acceptFrame)
+	wcancel()
+	if err != nil {
+		return nil, fmt.Errorf("seal accept write failed: %w", err)
+	}
+	return ch, nil
+}
+
+// authorize authenticates a WebSocket upgrade. It returns the effective role,
+// the lease expiry when one applies, and the device token (empty for leases
+// and PINs) so revocation can find the peer later.
+func (s *Server) authorize(r *http.Request, docID string) (string, time.Time, string, error) {
 	auth := header(r, "Authorization")
 	if strings.HasPrefix(auth, "Bearer ") {
 		token := strings.TrimPrefix(auth, "Bearer ")
 		s.mu.Lock()
 		dev, ok := s.devices[token]
 		s.mu.Unlock()
-		if ok && time.Now().Before(dev.Expires) {
-			return dev.Role, time.Time{}, nil
+		if ok && !dev.Revoked && time.Now().Before(dev.Expires) {
+			return dev.Role, time.Time{}, token, nil
 		}
-		// A presented credential that is invalid or expired is never silently
-		// downgraded to the default role.
-		return "", time.Time{}, fmt.Errorf("device token is invalid or expired")
+		// A presented credential that is invalid, expired, or revoked is never
+		// silently downgraded to the default role.
+		return "", time.Time{}, "", fmt.Errorf("device token is invalid, expired, or revoked")
 	}
 	if lease := header(r, "X-Codypaste-Lease"); lease != "" {
 		if s.cfg.Leases == nil {
-			return "", time.Time{}, fmt.Errorf("lease presented but this relay has no verification keys")
+			return "", time.Time{}, "", fmt.Errorf("lease presented but this relay has no verification keys")
 		}
 		claims, err := s.cfg.Leases.Verify(lease, docID, time.Now())
 		if err != nil {
-			return "", time.Time{}, err
+			return "", time.Time{}, "", err
 		}
 		pin := header(r, "X-Codypaste-Pin")
 		if !PINMatches(pin, claims.PIN) {
-			return "", time.Time{}, fmt.Errorf("incorrect PIN")
+			return "", time.Time{}, "", fmt.Errorf("incorrect PIN")
 		}
-		return claims.Role, mustParse(claims.EXP), nil
+		return claims.Role, mustParse(claims.EXP), "", nil
 	}
 	if s.cfg.Mode == ModeOnline {
 		// FR-DEV-10: online sessions authorize with a server-signed lease or a
 		// host-issued paired-device token, never a room PIN alone.
-		return "", time.Time{}, fmt.Errorf("online relay requires a server-signed lease or a paired device token")
+		return "", time.Time{}, "", fmt.Errorf("online relay requires a server-signed lease or a paired device token")
 	}
-	if s.cfg.Pin != "" {
-		pin := header(r, "X-Codypaste-Pin")
-		if pin == "" {
-			return "", time.Time{}, fmt.Errorf("PIN required")
-		}
-		ip := remoteIP(r)
-		if ok, wait := s.limiter.Allowed(ip, time.Now()); !ok {
-			return "", time.Time{}, fmt.Errorf("too many PIN attempts; try again in %s", wait.Round(time.Second))
-		}
-		if pin != s.cfg.Pin {
-			s.limiter.Fail(ip, time.Now())
-			return "", time.Time{}, fmt.Errorf("incorrect PIN")
-		}
-		s.limiter.Success(ip)
+	currPin := s.pin()
+	if currPin == "" {
+		// Fail closed: an offline room without a PIN must not hand out
+		// default-role access to anonymous WebSocket upgrades.
+		return "", time.Time{}, "", fmt.Errorf("offline room has no PIN; join with the room PIN")
 	}
-	return s.cfg.DefaultRole, time.Time{}, nil
+	pin := header(r, "X-Codypaste-Pin")
+	if pin == "" {
+		return "", time.Time{}, "", fmt.Errorf("PIN required")
+	}
+	ip := remoteIP(r)
+	if ok, wait := s.limiter.Allowed(ip, time.Now()); !ok {
+		return "", time.Time{}, "", fmt.Errorf("too many PIN attempts; try again in %s", wait.Round(time.Second))
+	}
+	if pin != currPin {
+		s.limiter.Fail(ip, time.Now())
+		return "", time.Time{}, "", fmt.Errorf("incorrect PIN")
+	}
+	s.limiter.Success(ip)
+	return s.cfg.DefaultRole, time.Time{}, "", nil
+}
+
+// validCookieToken validates the HttpOnly SameSite=Strict browser unlock cookie.
+func (s *Server) validCookieToken(r *http.Request) bool {
+	ck, err := r.Cookie("codypaste_room")
+	if err != nil || ck.Value == "" {
+		return false
+	}
+	currPin := s.pin()
+	s.mu.Lock()
+	dev, ok := s.devices[ck.Value]
+	s.mu.Unlock()
+	if !ok || dev.Revoked || !time.Now().Before(dev.Expires) {
+		return false
+	}
+	if dev.hasPin && dev.pinBound != currPin {
+		return false
+	}
+	return true
+}
+
+// requestAuthorized reports, consuming a lockout slot on PIN attempts, whether
+// the request carries a live credential: a paired device token, a valid lease,
+// a browser unlock cookie, or (offline rooms only) the correct room PIN.
+func (s *Server) requestAuthorized(r *http.Request) bool {
+	auth := header(r, "Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		token := strings.TrimPrefix(auth, "Bearer ")
+		s.mu.Lock()
+		dev, ok := s.devices[token]
+		s.mu.Unlock()
+		return ok && !dev.Revoked && time.Now().Before(dev.Expires)
+	}
+	if lease := header(r, "X-Codypaste-Lease"); lease != "" && s.cfg.Leases != nil {
+		if _, err := s.cfg.Leases.Verify(lease, "", time.Now()); err == nil {
+			return true
+		}
+	}
+	if s.validCookieToken(r) {
+		return true
+	}
+	if s.cfg.Mode == ModeOffline {
+		if currPin := s.pin(); currPin != "" {
+			pin := firstNonEmptyStr(r.URL.Query().Get("pin"), header(r, "X-Codypaste-Pin"))
+			if pin != "" {
+				// The PIN oracle must count against the lockout like
+				// every other PIN check.
+				ip := remoteIP(r)
+				if ok, _ := s.limiter.Allowed(ip, time.Now()); !ok {
+					return false
+				}
+				if pin != currPin {
+					s.limiter.Fail(ip, time.Now())
+					return false
+				}
+				s.limiter.Success(ip)
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// authorizeRoute enforces the data-route policy for /download, /preview,
+// /chat, /chat/messages, and /members: a device token or lease anywhere, the
+// room PIN only in offline mode, and never anonymous access. Invalid attempts
+// count against the lockout.
+func (s *Server) authorizeRoute(w http.ResponseWriter, r *http.Request, docID string) bool {
+	return s.authorizeRoutePIN(w, r, docID, "")
+}
+
+func (s *Server) authorizeRoutePIN(w http.ResponseWriter, r *http.Request, docID, extraPin string) bool {
+	auth := header(r, "Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		token := strings.TrimPrefix(auth, "Bearer ")
+		s.mu.Lock()
+		dev, ok := s.devices[token]
+		s.mu.Unlock()
+		if ok && !dev.Revoked && time.Now().Before(dev.Expires) {
+			return true
+		}
+		s.limiter.Fail(remoteIP(r), time.Now())
+		writeError(w, http.StatusUnauthorized, "device token is invalid, expired, or revoked")
+		return false
+	}
+	if s.validCookieToken(r) {
+		return true
+	}
+	if lease := header(r, "X-Codypaste-Lease"); lease != "" {
+		if s.cfg.Leases == nil {
+			s.limiter.Fail(remoteIP(r), time.Now())
+			writeError(w, http.StatusUnauthorized, "lease presented but this relay has no verification keys")
+			return false
+		}
+		claims, err := s.cfg.Leases.Verify(lease, docID, time.Now())
+		if err != nil {
+			s.limiter.Fail(remoteIP(r), time.Now())
+			writeError(w, http.StatusUnauthorized, err.Error())
+			return false
+		}
+		if !PINMatches(firstNonEmptyStr(header(r, "X-Codypaste-Pin"), r.URL.Query().Get("pin")), claims.PIN) {
+			s.limiter.Fail(remoteIP(r), time.Now())
+			writeError(w, http.StatusUnauthorized, "incorrect PIN")
+			return false
+		}
+		return true
+	}
+	if s.cfg.Mode == ModeOnline {
+		writeError(w, http.StatusUnauthorized, "online relay requires a server-signed lease or a paired device token")
+		return false
+	}
+	if s.pin() == "" {
+		// Fail closed: a room without a PIN still refuses anonymous data
+		// access. Repeated probing counts against the lockout.
+		s.limiter.Fail(remoteIP(r), time.Now())
+		writeError(w, http.StatusUnauthorized, "this session requires a paired device; join with the room PIN to fetch data")
+		return false
+	}
+	pin := firstNonEmptyStr(r.URL.Query().Get("pin"), header(r, "X-Codypaste-Pin"), extraPin)
+	return s.pinOK(w, r, pin)
 }
 
 func (s *Server) removePeer(p *peer) {
@@ -1490,7 +1950,18 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 }
 
 func writeError(w http.ResponseWriter, code int, msg string) {
-	writeJSON(w, code, map[string]any{"error": msg, "code": code})
+	// RFC 9457 problem+json, with the legacy "error"/"code" fields kept
+	// for existing CLI/webui consumers of this endpoint.
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"type":   "about:blank",
+		"title":  http.StatusText(code),
+		"status": code,
+		"detail": msg,
+		"error":  msg,
+		"code":   code,
+	})
 }
 
 func mustParse(s string) time.Time {

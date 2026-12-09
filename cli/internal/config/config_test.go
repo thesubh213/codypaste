@@ -223,6 +223,62 @@ func TestUnsetProfileAndDevice(t *testing.T) {
 	}
 }
 
+// The keys GUIDE.md documents must be unsettable and fall back to their
+// defaults after a save/reload cycle.
+func TestUnsetDocumentedKeys(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	cfg, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"serve.port":      "7444",
+		"serve.max_peers": "40",
+		"serve.listen":    "localhost",
+		"serve.firewall":  "off",
+		"serve.tls":       "true",
+		"serve.discover":  "false",
+		"sync.conflict":   "local",
+	} {
+		if err := cfg.SetKey(key, value); err != nil {
+			t.Fatalf("set %s: %v", key, err)
+		}
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"serve.port", "serve.max_peers", "serve.listen", "serve.firewall",
+		"serve.tls", "serve.discover", "sync.conflict",
+	} {
+		if err := cfg.UnsetKey(key); err != nil {
+			t.Fatalf("unset %s: %v", key, err)
+		}
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Load(path, Overrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.File.Serve.Port != DefaultServePort || again.File.Serve.MaxPeers != DefaultMaxPeers {
+		t.Fatalf("serve defaults not restored: %+v", again.File.Serve)
+	}
+	if again.File.Serve.Listen != "private" {
+		t.Fatalf("listen = %q, want the private default", again.File.Serve.Listen)
+	}
+	if again.File.Serve.Firewall != "auto" || !again.File.Serve.TLSEnabled() {
+		t.Fatalf("firewall/tls = %q/%v", again.File.Serve.Firewall, again.File.Serve.TLSEnabled())
+	}
+	if again.File.Serve.Discover != nil && !*again.File.Serve.Discover {
+		t.Fatal("discover did not fall back to the on default")
+	}
+	if again.File.Sync.Conflict != "ask" {
+		t.Fatalf("conflict = %q, want ask", again.File.Sync.Conflict)
+	}
+}
+
 func TestSetAPIAndAppURL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	cfg, err := Load(path, Overrides{})

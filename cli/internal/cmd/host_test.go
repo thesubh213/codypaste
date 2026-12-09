@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,6 +19,7 @@ import (
 // live process exactly as they do in production.
 func hostFixture(t *testing.T, dir, pin string) (*relay.Server, *store.Store) {
 	t.Helper()
+	t.Setenv("CODYPASTE_NO_KEYCHAIN", "1")
 	src := filepath.Join(dir, "lesson.py")
 	if err := os.WriteFile(src, []byte("print('hi')\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -65,7 +67,28 @@ func hostFixture(t *testing.T, dir, pin string) (*relay.Server, *store.Store) {
 		RotatePIN: srv.SetPin,
 		ExtendTTL: srv.ExtendTTL,
 		Rename:    srv.Rename,
-		Stop:      func() { _ = srv.Stop() },
+		Devices: func() []control.Device {
+			views := srv.Devices()
+			out := make([]control.Device, 0, len(views))
+			for _, v := range views {
+				out = append(out, control.Device{
+					Name: v.Name, Role: v.Role, Created: v.Created,
+					Expires: v.Expires, Revoked: v.Revoked, Connected: v.Connected,
+				})
+			}
+			return out
+		},
+		RevokeDevice: func(name string) error {
+			ok, err := srv.RevokeDevice(name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return exitcode.NotFoundf("device %q not paired", name)
+			}
+			return nil
+		},
+		Stop: func() { _ = srv.Stop() },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +106,7 @@ func hostFixture(t *testing.T, dir, pin string) (*relay.Server, *store.Store) {
 }
 
 func TestHostPinRotates(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	srv, _ := hostFixture(t, dir, "4821")
 
 	if _, err := captureRoot(t, globalsAt(dir), "host", "pin", "9137"); err != nil {
@@ -110,7 +133,7 @@ func TestHostPinRotates(t *testing.T) {
 }
 
 func TestHostRenameAndInfo(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	srv, _ := hostFixture(t, dir, "4821")
 
 	if _, err := captureRoot(t, globalsAt(dir), "host", "rename", "Physics 101"); err != nil {
@@ -142,7 +165,7 @@ func TestHostRenameAndInfo(t *testing.T) {
 }
 
 func TestHostExtendMovesTheDeadline(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	srv, _ := hostFixture(t, dir, "")
 
 	before := srv.ExpiresAt()
@@ -166,7 +189,7 @@ func TestHostExtendMovesTheDeadline(t *testing.T) {
 }
 
 func TestHostStopEndsTheSession(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	srv, _ := hostFixture(t, dir, "")
 
 	if _, err := captureRoot(t, globalsAt(dir), "host", "stop"); err != nil {
@@ -182,7 +205,7 @@ func TestHostStopEndsTheSession(t *testing.T) {
 // TestHostWithoutARunningSessionIsClear covers the error path a user hits when
 // they run `host` with nothing live.
 func TestHostWithoutARunningSessionIsClear(t *testing.T) {
-	dir := t.TempDir()
+	dir := tempDir(t)
 	for _, args := range [][]string{
 		{"host", "info"},
 		{"host", "pin", "4821"},
@@ -197,5 +220,45 @@ func TestHostWithoutARunningSessionIsClear(t *testing.T) {
 		if !strings.Contains(err.Error(), "not running") && !strings.Contains(err.Error(), "no session") {
 			t.Fatalf("%v: unclear error %q", args, err)
 		}
+	}
+}
+
+func TestHostDevicesAndRevoke(t *testing.T) {
+	dir := tempDir(t)
+	srv, _ := hostFixture(t, dir, "4821")
+	id, err := globalsAt(dir).Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := captureRoot(t, globalsAt(dir), "host", "devices")
+	if err != nil || !strings.Contains(out, "no paired devices") {
+		t.Fatalf("empty devices = %q err=%v", out, err)
+	}
+	pOut, err := captureRoot(t, globalsAt(dir), "host", "devices", "--json")
+	if err != nil || !strings.Contains(pOut, `"devices":[]`) {
+		t.Fatalf("json empty devices = %q err=%v", pOut, err)
+	}
+	pairTok, _ := srv.NewPairToken()
+	reqBody := `{"token":"` + pairTok + `","publicKey":"` + id.PublicKeyBase64() + `","name":"ayesha"}`
+	resp, perr := http.Post(srv.URL()+"/pair", "application/json", strings.NewReader(reqBody))
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	resp.Body.Close()
+
+	out, err = captureRoot(t, globalsAt(dir), "host", "devices")
+	if err != nil || !strings.Contains(out, "ayesha") {
+		t.Fatalf("devices = %q err=%v", out, err)
+	}
+	if _, err := captureRoot(t, globalsAt(dir), "host", "revoke", "ayesha"); err != nil {
+		t.Fatalf("host revoke: %v", err)
+	}
+	out, err = captureRoot(t, globalsAt(dir), "host", "devices")
+	if err != nil || !strings.Contains(out, "ayesha") || !strings.Contains(out, "revoked") {
+		t.Fatalf("devices after revoke = %q err=%v", out, err)
+	}
+	jOut, err := captureRoot(t, globalsAt(dir), "host", "devices", "--json")
+	if err != nil || !strings.Contains(jOut, `"revoked":true`) {
+		t.Fatalf("json devices after revoke = %q err=%v", jOut, err)
 	}
 }

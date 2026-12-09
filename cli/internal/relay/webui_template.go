@@ -167,7 +167,7 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
 }
 </style>
 </head>
-<body data-ended="{{.T.ended}}" data-live="{{.T.live}}" data-pin="{{if .PinRequired}}1{{else}}0{{end}}">
+<body data-ended="{{.T.ended}}" data-live="{{.T.live}}" data-pin="{{if .PinRequired}}1{{else}}0{{end}}" data-unlocked="{{if .Unlocked}}1{{else}}0{{end}}">
 <main>
   <header class="top">
     <a class="brand" href="/" aria-label="CodyPaste"><span class="mark" aria-hidden="true"><svg viewBox="0 0 64 64"><path d="M22 12H12V52H22" fill="none" stroke="#16140f" stroke-width="6" stroke-linejoin="miter"/><path d="M42 12H52V52H42" fill="none" stroke="#16140f" stroke-width="6" stroke-linejoin="miter"/><rect x="25.5" y="25.5" width="13" height="13" fill="#f2eee5"/></svg></span><span>CodyPaste</span></a>
@@ -248,6 +248,7 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
 
   <section class="panel files-panel" aria-label="{{.T.files}}" data-preview-more="{{.T.previewMore}}">
     <h2>{{.T.files}}</h2>
+    {{if .Unlocked}}
     {{if .MultiFile}}<p class="muted" style="margin:0 0 10px;font-size:13px">{{.T.multiFileNote}}</p>{{end}}
     <div class="files">
       {{range .Docs}}
@@ -262,17 +263,21 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
           </div>
         </div>
         <div class="file-actions">
-          <button class="btn" type="button" data-download="{{.DownloadURL}}" data-label="{{$.T.download}}" data-pin="{{$.T.pinPromptLabel}}">{{$.T.download}}</button>
+          <button class="btn" type="button" data-download="{{.DownloadURL}}" data-filename="{{.Name}}" data-label="{{$.T.download}}" data-pin="{{$.T.pinPromptLabel}}">{{$.T.download}}</button>
           <button class="btn" type="button" data-preview="{{.PreviewURL}}" data-label="{{$.T.preview}}" data-title="{{$.T.preview}} — {{.Name}}" data-close="{{$.T.close}}">{{$.T.preview}}</button>
           <button class="btn" type="button" data-copy-text="{{.JoinCommand}}" data-copied="{{$.T.copied}}">{{$.T.copyCommand}}</button>
         </div>
       </div>
       {{end}}
     </div>
+    {{else}}
+    <p class="muted" style="margin:0;font-size:13px">{{.T.lockedFiles}}</p>
+    {{end}}
   </section>
 
   <section class="panel members-panel" aria-label="{{.T.members}}">
     <h2>{{.T.members}}</h2>
+    {{if .Unlocked}}
     <div class="members" id="members">
       {{range .Members}}
       <div class="member">
@@ -283,10 +288,14 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
       </div>
       {{end}}
     </div>
+    {{else}}
+    <p class="muted" style="margin:0;font-size:13px">{{.T.lockedMembers}}</p>
+    {{end}}
   </section>
 
   <section class="panel chat-panel" aria-label="{{.T.chat}}">
     <h2>{{.T.chat}}</h2>
+    {{if .Unlocked}}
     <div class="chat-log" id="chat-log" aria-live="polite" aria-relevant="additions">
       <p class="chat-empty" id="chat-empty">{{.T.chatEmpty}}</p>
     </div>
@@ -298,6 +307,9 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
     </form>
     <p id="chat-error" class="error" role="alert"></p>
     <p class="muted" style="margin:6px 0 0;font-size:12px">{{.T.chatNote}}</p>
+    {{else}}
+    <p class="muted" style="margin:0;font-size:13px">{{.T.lockedChat}}</p>
+    {{end}}
   </section>
 
   <section class="panel steps">
@@ -348,7 +360,23 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
   var q = function (s, r) { return (r || document).querySelector(s); };
   var qa = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var pinRequired = document.body.getAttribute("data-pin") === "1";
+  var pageUnlocked = document.body.getAttribute("data-unlocked") === "1";
   var storedPin = "";
+
+  // The room PIN never rides in URLs: it is entered in the terminal (or the
+  // join form), kept only in this closure, and sent as the X-Codypaste-Pin
+  // header on fetch calls.
+
+  // fetchAuthed attaches the stored room PIN as a header (the relay accepts
+  // X-Codypaste-Pin), so the PIN never rides in URLs.
+  function fetchAuthed(url, opts) {
+    opts = opts || {};
+    if (storedPin) {
+      opts.headers = opts.headers || {};
+      opts.headers["X-Codypaste-Pin"] = storedPin;
+    }
+    return fetch(url, opts);
+  }
 
   function copyText(text, done) {
     if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -390,10 +418,10 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
     });
   });
 
-  // PIN-gated entry points all consult one prompt so the browser never stores
-  // the PIN anywhere except this closure.
+  // PIN-gated entry points consult one prompt when neither the HttpOnly room
+  // cookie nor an in-memory PIN is active; the browser never stores the PIN.
   function withPin(url, cb) {
-    if (!pinRequired) { cb(url, ""); return; }
+    if (!pinRequired || pageUnlocked) { cb(url, storedPin); return; }
     if (storedPin) { cb(url, storedPin); return; }
     var form = q("#pin-form");
     var input = q("#pin");
@@ -408,22 +436,24 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
     var pin = window.prompt(q("[data-pin-prompt]") && q("[data-pin-prompt]").getAttribute("data-pin-prompt") || "PIN", "");
     if (pin) { storedPin = pin.trim(); cb(url, storedPin); }
   }
-  function appendPin(url, pin) {
-    if (!pin) return url;
-    return url + (url.indexOf("?") >= 0 ? "&" : "?") + "pin=" + encodeURIComponent(pin);
-  }
-
   qa("[data-download]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var url = btn.getAttribute("data-download");
       withPin(url, function (base, pin) {
-        var a = document.createElement("a");
-        a.href = appendPin(base, pin);
-        a.rel = "noopener";
-        a.download = "";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
+        var opts = { cache: "no-store" };
+        if (pin) { opts.headers = { "X-Codypaste-Pin": pin }; }
+        fetch(base, opts).then(function (r) {
+          if (!r.ok) throw new Error("download");
+          return r.blob();
+        }).then(function (b) {
+          var a = document.createElement("a");
+          a.href = URL.createObjectURL(b);
+          a.download = btn.getAttribute("data-filename") || "";
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(a.href);
+        }).catch(function () {});
       });
     });
   });
@@ -433,7 +463,9 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
     btn.addEventListener("click", function () {
       var url = btn.getAttribute("data-preview");
       withPin(url, function (base, pin) {
-        fetch(appendPin(base, pin), { cache: "no-store" }).then(function (r) {
+        var opts = { cache: "no-store" };
+        if (pin) { opts.headers = { "X-Codypaste-Pin": pin }; }
+        fetch(base, opts).then(function (r) {
           if (!r.ok) throw new Error("preview");
           return r.json();
         }).then(function (d) {
@@ -473,20 +505,15 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
       fetch("/join", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pin: pin, name: "browser" })
+        body: JSON.stringify({ pin: pin, name: "browser", browser: true })
       }).then(function (res) {
         if (!res.ok) { throw new Error("rejected"); }
         storedPin = pin;
-        qa(".cmd-text").forEach(function (el) {
-          el.textContent = el.textContent.split("<PIN>").join(pin);
-        });
-        form.hidden = true;
-        var box = q("#unlocked");
-        box.hidden = false;
-        box.classList.remove("locked");
-        var pending = window.__codypastePendingAction;
+        // Reload so the server renders the unlocked page via the HttpOnly
+        // SameSite=Strict session cookie: no PIN ever appears in the URL.
         window.__codypastePendingAction = null;
-        if (pending) pending(pin);
+        var lang = document.documentElement.lang || "en";
+        location.href = location.pathname + "?lang=" + encodeURIComponent(lang);
       }).catch(function () {
         err.textContent = btn.getAttribute("data-error");
         input.select();
@@ -540,7 +567,7 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
 
   var failures = 0;
   function live() {
-    fetch("/relay-info", { cache: "no-store" }).then(function (r) {
+    fetchAuthed("/relay-info", { cache: "no-store" }).then(function (r) {
       if (!r.ok) throw new Error("status");
       return r.json();
     }).then(function (d) {
@@ -564,7 +591,7 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
         if (state) state.textContent = ended;
       }
     });
-    fetch("/members", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
+    fetchAuthed("/members", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) { if (d && d.peers) renderMembers(d.peers); })
       .catch(function () {});
   }
@@ -629,15 +656,15 @@ dialog#preview .dlg-actions{display:flex;gap:8px;justify-content:flex-end}
   }
   function pollChat() {
     withPinSoft("/chat/messages", function (url) {
-      fetch(url, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
+      fetchAuthed(url, { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) { if (d && d.messages) renderChat(d.messages); })
         .catch(function () {});
     });
   }
   function withPinSoft(url, cb) {
-    if (!pinRequired) { cb(url); return; }
+    if (!pinRequired || pageUnlocked) { cb(url); return; }
     if (!storedPin) return;
-    cb(appendPin(url, storedPin));
+    cb(url);
   }
   setInterval(pollChat, 4000);
   pollChat();

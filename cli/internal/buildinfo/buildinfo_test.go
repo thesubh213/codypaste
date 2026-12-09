@@ -34,7 +34,7 @@ func TestGetAndString(t *testing.T) {
 	if info.OS != runtime.GOOS || info.Arch != runtime.GOARCH || info.GoVersion != runtime.Version() {
 		t.Fatalf("info = %+v", info)
 	}
-	if info.Protocol != 1 || info.ContractVersion != 1 || info.Schema != 1 {
+	if info.Protocol != 1 || info.ContractVersion != 2 || info.Schema != 1 {
 		t.Fatalf("constants = %+v", info)
 	}
 	s := info.String()

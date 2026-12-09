@@ -67,13 +67,15 @@ type bindFlags struct {
 	open   bool
 	qr     bool
 
-	printToken  bool
-	allowPublic bool
-	noDiscover  bool
-	firewall    string
-	portSet     bool
-	name        string
-	preview     int
+	printToken     bool
+	allowPublic    bool
+	noDiscover     bool
+	firewall       string
+	portSet        bool
+	tlsSet         bool
+	name           string
+	preview        int
+	allowPlaintext bool
 }
 
 func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
@@ -120,6 +122,8 @@ func addBindFlags(cmd *cobra.Command, f *bindFlags, hosting bool) {
 }
 
 func addServeFlags(cmd *cobra.Command, f *bindFlags) {
+	cmd.Flags().StringVar(&f.encoding, "encoding", "auto", "file encoding: auto|utf-8|utf-16|utf-16le|utf-16be")
+	cmd.Flags().StringVar(&f.lineEndings, "line-endings", "auto", "line endings: lf|crlf|auto")
 	cmd.Flags().BoolVar(&f.lan, "lan", false, "advertise on the LAN")
 	cmd.Flags().BoolVar(&f.offline, "offline", false, "air-gapped; no cloud contact at all")
 	cmd.Flags().StringVar(&f.pin, "pin", "", "4-6 digit room PIN (auto-generated offline)")
@@ -137,6 +141,7 @@ func addServeFlags(cmd *cobra.Command, f *bindFlags) {
 	cmd.Flags().StringVar(&f.firewall, "firewall", "", "firewall handling: auto|on|off (default auto)")
 	cmd.Flags().StringVar(&f.name, "name", "", "session and host name shown to peers (default: hostname)")
 	cmd.Flags().IntVar(&f.preview, "preview", 0, "print the first N lines of the file in the banner")
+	cmd.Flags().BoolVar(&f.allowPlaintext, "allow-plaintext", false, "serve legacy unsealed sync frames (debugging only; TLS and auth still apply)")
 }
 
 // resolveFile picks the positional path or --file.
@@ -326,49 +331,56 @@ func bindConfig(g *Globals, f *bindFlags, cfg *config.Config, path, lang, mode s
 	if f.readOnly || f.noWrite {
 		role = relay.RoleViewer
 	}
+	// An explicit --tls/--tls=false overrides the config default; otherwise
+	// config (nil = default on) decides.
+	tls := f.tls || cfg.File.Serve.TLSEnabled()
+	if f.tlsSet {
+		tls = f.tls
+	}
 	return session.Config{
-		Out:             out,
-		ConfigDir:       cfg.Dir(),
-		Mode:            session.Mode(mode),
-		SessionID:       sid,
-		File:            path,
-		Language:        lang,
-		Role:            role,
-		Name:            f.name,
-		Serve:           serve,
-		Listen:          listen,
-		Port:            port,
-		Pin:             f.pin,
-		MaxPeers:        maxPeers,
-		TLS:             f.tls || cfg.File.Serve.TLS,
-		AllowPublic:     f.allowPublic,
-		TTL:             f.ttl,
-		LeaseHours:      plan.LeaseHours(),
-		SpillDir:        f.spill,
-		Leases:          leases,
-		Discover:        discover,
-		Firewall:        firewallMode,
-		PortFallback:    !f.portSet,
-		ReadOnly:        f.readOnly,
-		NoWrite:         f.noWrite,
-		Debounce:        debounce,
-		ApplyWindow:     applyWindow,
-		MaxBytes:        cfg.File.Sync.MaxFileBytes,
-		LineEndings:     f.lineEndings,
-		Encoding:        f.encoding,
-		Conflict:        conflict,
-		CreateIfMissing: f.createMiss,
-		Once:            f.once,
-		IdleTimeout:     f.idleTimeout,
-		TakeLocal:       f.takeLocal,
-		TakeRemote:      f.takeRemote,
-		Open:            f.open,
-		QR:              f.qr,
-		PrintToken:      f.printToken,
-		Preview:         f.preview,
-		JSON:            out.JSON,
-		Verbose:         g.Verbose,
-		Timeout:         g.Timeout,
+		Out:                  out,
+		ConfigDir:            cfg.Dir(),
+		Mode:                 session.Mode(mode),
+		SessionID:            sid,
+		File:                 path,
+		Language:             lang,
+		Role:                 role,
+		Name:                 f.name,
+		Serve:                serve,
+		Listen:               listen,
+		Port:                 port,
+		Pin:                  f.pin,
+		MaxPeers:             maxPeers,
+		TLS:                  tls,
+		AllowPublic:          f.allowPublic,
+		TTL:                  f.ttl,
+		LeaseHours:           plan.LeaseHours(),
+		SpillDir:             f.spill,
+		Leases:               leases,
+		Discover:             discover,
+		Firewall:             firewallMode,
+		PortFallback:         !f.portSet,
+		ReadOnly:             f.readOnly,
+		NoWrite:              f.noWrite,
+		Debounce:             debounce,
+		ApplyWindow:          applyWindow,
+		MaxBytes:             cfg.File.Sync.MaxFileBytes,
+		LineEndings:          f.lineEndings,
+		Encoding:             f.encoding,
+		Conflict:             conflict,
+		CreateIfMissing:      f.createMiss,
+		Once:                 f.once,
+		IdleTimeout:          f.idleTimeout,
+		TakeLocal:            f.takeLocal,
+		TakeRemote:           f.takeRemote,
+		Open:                 f.open,
+		QR:                   f.qr,
+		PrintToken:           f.printToken,
+		Preview:              f.preview,
+		AllowPlaintextFrames: f.allowPlaintext,
+		JSON:                 out.JSON,
+		Verbose:              g.Verbose,
+		Timeout:              g.Timeout,
 	}
 }
 
@@ -387,6 +399,7 @@ func newConnectCmd(g *Globals) *cobra.Command {
 				return err
 			}
 			f.portSet = cmd.Flags().Changed("port")
+			f.tlsSet = cmd.Flags().Changed("tls")
 			if _, err := relay.VerifierFromEnv(); err != nil {
 				return exitcode.Usagef("%v", err)
 			}
@@ -416,7 +429,7 @@ func newConnectCmd(g *Globals) *cobra.Command {
 				return exitcode.Usagef("offline sessions cannot join a cloud session")
 			}
 
-			var target, lease, shareToken, cookie, deviceToken, pinValue, docID, shareURL, shortCode string
+			var target, lease, shareToken, cookie, deviceToken, pinValue, docID, shareURL, shortCode, fingerprint, hostEDPub string
 			mode := string(session.Cloud)
 			sid := ""
 			joinExisting := false
@@ -439,10 +452,26 @@ func newConnectCmd(g *Globals) *cobra.Command {
 				}
 				mode = string(session.Device)
 				joinExisting = true
+				if cs, cerr := g.Credentials(); cerr == nil {
+					if tok, _ := cs.GetSecret("device:" + f.device); tok != "" {
+						deviceToken = tok
+					}
+					if f.pin == "" {
+						if stored, _ := cs.GetSecret("devicepin:" + f.device); stored != "" {
+							pinValue = stored
+						}
+					}
+				}
+				if f.pin != "" {
+					pinValue = f.pin
+				}
 				rc, err := client.NewRelayClient(target, g.Timeout)
 				if err != nil {
 					return exitcode.Usagef("%v", err)
 				}
+				// Stored credentials authorize /relay-info for full metadata.
+				rc.Token = deviceToken
+				rc.Pin = pinValue
 				pingCtx, pingCancel := context.WithTimeout(context.Background(), g.Timeout)
 				info, ierr := rc.Info(pingCtx)
 				pingCancel()
@@ -456,21 +485,10 @@ func newConnectCmd(g *Globals) *cobra.Command {
 					return exitcode.Pairingf("device %q presented a different key (%s); re-pair with `codypaste device add %s --host %s`", f.device, info.Fingerprint, f.device, d.Host)
 				}
 				remoteOffline = info.Mode == "offline" || info.Authority == "host"
+				fingerprint = info.Fingerprint
+				hostEDPub = info.PublicKey
 				if len(info.Docs) > 0 {
 					docID = info.Docs[0].ID
-				}
-				if cs, cerr := g.Credentials(); cerr == nil {
-					if tok, _ := cs.GetSecret("device:" + f.device); tok != "" {
-						deviceToken = tok
-					}
-					if f.pin == "" {
-						if stored, _ := cs.GetSecret("devicepin:" + f.device); stored != "" {
-							pinValue = stored
-						}
-					}
-				}
-				if f.pin != "" {
-					pinValue = f.pin
 				}
 				if pinValue == "" && deviceToken == "" {
 					return exitcode.Pairingf("device %q has no stored credentials; re-pair with `codypaste device add %s --host %s --code <pin>`", f.device, f.device, d.Host)
@@ -493,6 +511,8 @@ func newConnectCmd(g *Globals) *cobra.Command {
 					if err != nil {
 						return exitcode.Usagef("%v", err)
 					}
+					// The room PIN authorizes /relay-info metadata.
+					rc.Pin = f.pin
 					ctx, cancel := context.WithTimeout(context.Background(), g.Timeout)
 					info, ierr := rc.Info(ctx)
 					cancel()
@@ -512,6 +532,8 @@ func newConnectCmd(g *Globals) *cobra.Command {
 					mode = string(session.Device)
 					joinExisting = true
 					remoteOffline = info.Mode == "offline" || info.Authority == "host"
+					fingerprint = info.Fingerprint
+					hostEDPub = info.PublicKey
 					if shortCode == "" {
 						shortCode = info.ShortID
 					}
@@ -584,6 +606,8 @@ func newConnectCmd(g *Globals) *cobra.Command {
 			sc.TargetURL = target
 			sc.DocID = docID
 			sc.FileID = docID
+			sc.Fingerprint = fingerprint
+			sc.HostEDPub = hostEDPub
 			if f.sessionID != "" {
 				sc.DocID = f.sessionID
 			}
@@ -794,10 +818,20 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 				if !strings.Contains(base, "://") {
 					base = "http://" + base
 				}
+				if cs, cerr := g.Credentials(); cerr == nil {
+					sc.Token, _ = cs.GetSecret("device:" + device)
+					sc.JoinPIN, _ = cs.GetSecret("devicepin:" + device)
+				}
+				if pin != "" {
+					sc.JoinPIN = pin
+				}
 				rc, err := client.NewRelayClient(base, g.Timeout)
 				if err != nil {
 					return exitcode.Usagef("%v", err)
 				}
+				// Stored credentials authorize /relay-info for full metadata.
+				rc.Token = sc.Token
+				rc.Pin = sc.JoinPIN
 				ctx, cancel := context.WithTimeout(context.Background(), g.Timeout)
 				info, ierr := rc.Info(ctx)
 				cancel()
@@ -813,21 +847,16 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 				sc.Mode = session.Device
 				sc.TargetURL = base
 				sc.RemoteOffline = info.Mode == "offline" || info.Authority == "host"
+				sc.Fingerprint = info.Fingerprint
+				sc.HostEDPub = info.PublicKey
 				if len(info.Docs) > 0 {
 					sc.DocID = info.Docs[0].ID
 				}
-				if cs, cerr := g.Credentials(); cerr == nil {
-					sc.Token, _ = cs.GetSecret("device:" + device)
-					sc.JoinPIN, _ = cs.GetSecret("devicepin:" + device)
-				}
-				if pin != "" {
-					sc.JoinPIN = pin
+				if lang == "" && len(info.Docs) > 0 {
+					sc.Language = info.Docs[0].Language
 				}
 				if sc.Token == "" && sc.JoinPIN == "" {
 					return exitcode.Pairingf("device %q has no stored credentials; re-pair it", device)
-				}
-				if lang == "" && len(info.Docs) > 0 {
-					sc.Language = info.Docs[0].Language
 				}
 			default:
 				joinArg := args[0]
@@ -852,6 +881,8 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 					if err != nil {
 						return exitcode.Usagef("%v", err)
 					}
+					// The room PIN authorizes /relay-info metadata.
+					rc.Pin = pin
 					ctx, cancel := context.WithTimeout(context.Background(), g.Timeout)
 					info, ierr := rc.Info(ctx)
 					cancel()
@@ -867,6 +898,8 @@ Display-only unless --file binds a local copy; writes nothing otherwise.`,
 					sc.Lease = secret
 					sc.JoinPIN = pin
 					sc.RemoteOffline = info.Mode == "offline" || info.Authority == "host"
+					sc.Fingerprint = info.Fingerprint
+					sc.HostEDPub = info.PublicKey
 					if sc.ShortID == "" {
 						sc.ShortID = info.ShortID
 					}
@@ -1074,6 +1107,7 @@ a public bind requires --i-know-this-is-public and prints a warning.`,
 				return err
 			}
 			f.portSet = cmd.Flags().Changed("port")
+			f.tlsSet = cmd.Flags().Changed("tls")
 			if f.printToken && (g.JSON || strings.EqualFold(f.format, "json")) {
 				return exitcode.Usagef("pairing tokens are never emitted in --json; run --print-token without --json")
 			}
@@ -1150,6 +1184,7 @@ func newRelayCmd(g *Globals) *cobra.Command {
 				return err
 			}
 			f.portSet = cmd.Flags().Changed("port")
+			f.tlsSet = cmd.Flags().Changed("tls")
 			if f.printToken && (g.JSON || strings.EqualFold(f.format, "json")) {
 				return exitcode.Usagef("pairing tokens are never emitted in --json; run --print-token without --json")
 			}
