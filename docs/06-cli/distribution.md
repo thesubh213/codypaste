@@ -128,8 +128,8 @@ Ranked by effort for the user, all free to us:
 | Method | Command | Works where |
 |---|---|---|
 | **Direct download** | link to the single file | Everywhere; the baseline |
-| **Install script** | `curl -fsSL https://codypaste.link/install.sh \| sh` | Linux/macOS; resolves the latest GitHub release, verifies SHA-256, installs to `~/.local/bin` |
-| **PowerShell script** | `irm https://codypaste.link/install.ps1 \| iex` | Windows; verifies SHA-256, installs to `%LOCALAPPDATA%\CodyPaste\bin` |
+| **Install script** *(soon)* | `curl -fsSL https://codypaste.link/install.sh \| sh` | Linux/macOS (`codypaste.link` coming soon); resolves the latest GitHub release, verifies SHA-256, installs to `~/.local/bin` |
+| **PowerShell script** *(soon)* | `irm https://codypaste.link/install.ps1 \| iex` | Windows (`codypaste.link` coming soon); verifies SHA-256, installs to `%LOCALAPPDATA%\CodyPaste\bin` |
 | **GitHub Releases** | manual download | Everywhere; canonical host |
 
 ### 5.1 Install script design

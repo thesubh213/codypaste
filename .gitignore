@@ -1,5 +1,6 @@
 # Local agent/tool state — never published
 .commandcode/
+.agents/
 
 # Private: website source and production deployment kit.
 # The site is public at https://codypaste.link; its source is not.

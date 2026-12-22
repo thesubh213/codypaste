@@ -33,9 +33,9 @@ The CLI shares no code with the server — only the wire protocol and the public
 ## 2. Install
 
 ```bash
-# Linux
+# Linux (codypaste.link coming soon)
 curl -fsSL https://codypaste.link/install.sh | sh
-# Windows (PowerShell)
+# Windows (PowerShell; codypaste.link coming soon)
 irm https://codypaste.link/install.ps1 | iex
 # Or download a single binary from the GitHub release
 # https://github.com/thesubh213/codypaste/releases
@@ -57,11 +57,11 @@ No runtime, no admin rights, no Docker. Verify downloads before running ([distri
 # Bind a file and get a share link (no account needed)
 codypaste connect src/server.ts
 #   ● session 7FQ2K9XW3MBT · typescript
-#   -> https://codypaste.link/p/7FQ2K9XW3MBT
+#   -> https://codypaste.link/p/7FQ2K9XW3MBT  (codypaste.link soon)
 #   watching src/server.ts ... (editor: vim)
 
 # Join someone's link, bound to your own file
-codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts  # codypaste.link (soon)
 
 # Host for the room: LAN relay + file binding in one process
 codypaste serve lesson.py --lan --pin 4821
@@ -615,7 +615,7 @@ The right-hand column is a commitment, not a marketing line: gating data export 
 
 ### 10.3 UX rules
 
-1. **Fail with the reason and the path forward**, not a wall: `◆ snapshots are a Pro feature · see https://codypaste.link/pricing · this session's 5 free snapshots are full`.
+1. **Fail with the reason and the path forward**, not a wall: `◆ snapshots are a Pro feature · see https://codypaste.link/pricing · this session's 5 free snapshots are full` *(website coming soon)*.
 2. **Exit 9**, never 1, so scripts can distinguish "paywall" from "broken".
 3. **Never silently degrade.** If a gated flag is passed, say so; do not ignore it.
 4. **No nagging.** At most one line per session, no repeat prompts, and `--quiet` suppresses it.

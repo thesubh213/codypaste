@@ -87,13 +87,13 @@ merge incrementally with no duplication.
 ```bash
 codypaste auth login
 codypaste connect src/server.ts            # creates a pad and prints a share link
-codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file ./server.ts  # codypaste.link (soon)
 ```
 
 Auth (`auth login/whoami/logout`), plan lease (`lease status/refresh`), and billing
-endpoints are implemented in [`../api/`](../api/cmd/server/main.go). Cloud pad
-sync routes (`/v1/pads`, etc.) are not yet implemented, so cloud pad commands
-keep exiting 4 until added. Plaintext HTTP is accepted only for loopback with
+endpoints are implemented in [`../api/`](../api/cmd/server/main.go). The
+`https://codypaste.link` website (soon) and cloud pad sync routes (`/v1/pads`,
+etc.) are not live yet, so cloud pad commands keep exiting 4 until added. Plaintext HTTP is accepted only for loopback with
 `--insecure-localhost`; certificate errors are fatal and there is no
 skip-verify flag.
 

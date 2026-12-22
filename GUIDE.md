@@ -76,15 +76,18 @@ sudo install -m 0755 codypaste /usr/local/bin/codypaste
 codypaste version
 ```
 
-### One-line install
+### One-line install (`codypaste.link` soon)
+
+> **Note:** `https://codypaste.link` (soon) is not live yet. Use the source
+> build above or direct downloads from GitHub Releases until the website launches.
 
 ```bash
-# Linux
+# Linux (codypaste.link coming soon)
 curl -fsSL https://codypaste.link/install.sh | sh
 ```
 
 ```powershell
-# Windows
+# Windows (codypaste.link coming soon)
 irm https://codypaste.link/install.ps1 | iex
 ```
 
@@ -597,7 +600,7 @@ Cloud pad/workspace/snapshot sync routes (`/v1/pads`, etc.) are not yet part of
 ```powershell
 codypaste create .\snippet.ts --language typescript --qr   # exit 4 until pad routes exist
 codypaste connect .\server.ts
-codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file .\server.ts
+codypaste join https://codypaste.link/p/7FQ2K9XW3MBT --file .\server.ts  # codypaste.link (soon)
 codypaste publish --session <offline-id>
 codypaste ls
 codypaste open 7FQ2K9XW3MBT
@@ -645,7 +648,7 @@ Useful defaults:
 | Key | Default | Meaning |
 |---|---|---|
 | `api` | `https://api.codypaste.link` | Cloud API base |
-| `app_url` | `https://codypaste.link` | Web app base (links/open) |
+| `app_url` | `https://codypaste.link` | Web app base (links/open; soon) |
 | `sync.debounce_ms` | `150` | File-settle window after a save |
 | `sync.apply_window_ms` | `300` | Echo-suppression window |
 | `sync.max_file_bytes` | `2097152` (2 MiB) | Text file size limit |

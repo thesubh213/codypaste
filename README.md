@@ -17,18 +17,23 @@ fully offline, pairs devices directly, and lets everyone keep their own editor.
 
 ## Install
 
+> **Website note:** `https://codypaste.link` (soon) is not live yet. Until it
+> launches, download binaries directly from the
+> [releases page](https://github.com/thesubh213/codypaste/releases).
+
 ```bash
-# Linux
+# Linux (codypaste.link coming soon)
 curl -fsSL https://codypaste.link/install.sh | sh
 ```
 
 ```powershell
-# Windows
+# Windows (codypaste.link coming soon)
 irm https://codypaste.link/install.ps1 | iex
 ```
 
-Both installers resolve the latest GitHub release and verify its SHA-256.
-Direct binaries are on the [releases page](https://github.com/thesubh213/codypaste/releases).
+Both installers (once `codypaste.link` is live) resolve the latest GitHub
+release and verify its SHA-256. Direct binaries are on the
+[releases page](https://github.com/thesubh213/codypaste/releases).
 
 ## Sixty-second demo (no account, no internet)
 
